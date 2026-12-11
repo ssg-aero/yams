@@ -78,7 +78,9 @@ namespace yams
         vector<T> DTH;
         vector<T> R;
         vector<T> Z;
-        vector<T> TAU; // delta r, stream sheet thickness
+        /// stream sheet thickness: radial (setDr), or normal to the stream line
+        /// (setThickness, BladeToBladeCurvatureSolver::tau_normal)
+        vector<T> TAU;
         vector<T> BT;  // beta = atan(Wu,Vm)
         vector<T> RTB; // r * tan( beta )
         vector<T> CB;  // Cos( beta )
@@ -90,7 +92,7 @@ namespace yams
         vector<T> G2;  // d_(r*tan(beta)) / d_m
         // vector<T> G2; // d_r / d_m
         // vector<T> G3; // d2_th / d_m2
-        vector<T> G4; // dr / dz
+        vector<T> G4; // dr / dm
         BladeToBladeCurvatureSolverMesh() = default;
         BladeToBladeCurvatureSolverMesh(size_t ni, size_t nj) : ni{ni}, nj{nj}
         {
@@ -139,6 +141,9 @@ namespace yams
         PerfectGas<T> gas_;
         // Stagnation line fix
         bool fix_stag_le{true};
+        /// whether TAU is the thickness normal to the stream line (setThickness) rather
+        /// than radial (setDr): the mass flow takes TAU itself rather than TAU cos(phi)
+        bool tau_normal{false};
         bool fix_stag_te{true};
         // Blockage
         // Iteration budget of computeW, mass flow reductions included
@@ -276,8 +281,12 @@ namespace yams
         void computeW();
         auto applyDeltaStagnationLineDownStream(const vector<T> &DELTA_TH);
         auto applyDeltaStagnationLineUpStream(const vector<T> &DELTA_TH);
+        /// The stream sheet thickness of each plane, radial: the thickness normal to the
+        /// stream line over |cos(phi)|, not defined where the stream line is radial
+        /// (setThickness then)
         void setDr(const std::vector<T> &dr)
         {
+            tau_normal = false;
             for (size_t j{}; j < nj; j++)
             {
                 auto tau = dr[j];
@@ -286,6 +295,13 @@ namespace yams
                     msh.TAU[i + ni * j] = tau;
                 }
             }
+        }
+        /// The stream sheet thickness of each plane, normal to the stream line: any
+        /// stream line, axial, mixed or radial
+        void setThickness(const std::vector<T> &b)
+        {
+            setDr(b);
+            tau_normal = true;
         }
 
         BladeToBladeCurvatureSolver() = default;
@@ -431,14 +447,21 @@ namespace yams
                     msh.G2[id] = (1. - w3) * msh.G2[id] + w3 * k3;
                 }
         }
-        f_grad(msh.G4, msh.R, msh.Z);
+        // the stream line's slope phi = atan2(dr/dm, dz/dm): any direction, radial
+        // or z decreasing (atan(dr/dz) is neither)
+        f_grad(msh.G4, msh.R, msh.M);
+        {
+            vector<T> dz_dm(msh.G4.size());
+            f_grad(dz_dm, msh.Z, msh.M);
+            transform(
+                GBS_PAR_EXEC
+                msh.G4.begin(), msh.G4.end(),
+                dz_dm.begin(),
+                msh.PH.begin(),
+                [](auto d_r_d_m, auto d_z_d_m)
+                { return atan2(d_r_d_m, d_z_d_m); });
+        }
         // angles trigonometry
-        transform(
-            GBS_PAR_EXEC
-            msh.G4.begin(), msh.G4.end(),
-            msh.PH.begin(),
-            [](auto d_r_d_z)
-            { return atan(d_r_d_z); });
         transform(
             GBS_PAR_EXEC
             msh.PH.begin(), msh.PH.end(),
@@ -685,7 +708,8 @@ namespace yams
         vector<T> q(ni);
         for (size_t id{id_start}; id <= id_end; id++)
         {
-            q[id - id_start] = dat.R[id] * dat.W[id] * msh.CB[id] * msh.CP[id] * msh.TAU[id] * msh.R[id];
+            const T b = tau_normal ? msh.TAU[id] : msh.CP[id] * msh.TAU[id]; // normal to the stream line
+            q[id - id_start] = dat.R[id] * dat.W[id] * msh.CB[id] * b * msh.R[id];
         }
         
         for (size_t i{1}; i < ni; i++)
