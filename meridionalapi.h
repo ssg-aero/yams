@@ -804,8 +804,8 @@ namespace yams::api
             const double tol = end_station_tolerance * std::hypot(sh[0] - h[0], sh[1] - h[1]);
             auto [u1, u2] = trace.bounds();
             const auto a = trace(u1), b = trace(u2);
-            auto near = [tol](const auto &p, const Vec2 &q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= tol; };
-            const bool forward = near(a, h) && near(b, sh), backward = near(b, h) && near(a, sh);
+            auto is_near = [tol](const auto &p, const Vec2 &q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= tol; };
+            const bool forward = is_near(a, h) && is_near(b, sh), backward = is_near(b, h) && is_near(a, sh);
             if (!forward && !backward)
                 return std::nullopt;
             // the trace from the hub, its length
