@@ -17,7 +17,7 @@
 // +83 deg at the tip: the run becomes unphysical (static temperatures going to
 // zero) and diverges. A robustness case: an unphysical input must end as
 // Status::Diverged, not by an exception. (The angles negated, or the rpm, the case
-// does not diverge.)
+// does not diverge: propeller_problem_yams_sign.)
 #include <meridionalapi.h>
 #include <gbs/bscinterp.h>
 
@@ -69,6 +69,17 @@ namespace yams::tests
         pb.options.n_stations = 31;
         pb.options.max_geom = 3000;
         pb.options.tol_rel_pos = 1e-4;
+        return pb;
+    }
+
+    /// The same propeller with its metal angles in yams' sign (negated): the
+    /// physical case. Its blade, 0.054 m long at the hub and 0.013 m at the tip for
+    /// a span of 0.4 m, puts close stations where the flow angle is imposed and
+    /// high (57 to 83 deg).
+    inline yams::api::Problem propeller_problem_yams_sign()
+    {
+        auto pb = propeller_problem();
+        pb.rows[0].metal_angle = [k = pb.rows[0].metal_angle](double m, double l) { return -k(m, l); };
         return pb;
     }
 }

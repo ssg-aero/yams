@@ -286,11 +286,17 @@ namespace yams::api
     {
         Status status{Status::NotConverged};
         size_t iterations{};
-        /// Smallest distance between two neighbouring stations along any stream
-        /// line of the initial grid, relative to the span there. With a fixed
-        /// relaxation (relax_factor 0.05), below about 0.04 the stream lines
-        /// oscillate and the solver does not converge; with local_relaxation it
-        /// converges, in a number of iterations growing as its inverse squared.
+        /// Smallest spacing of a station on the initial grid, relative to the span
+        /// there: the geometric mean of its distances to the stations before and
+        /// after it, the smallest along the stream lines (station_curvature_spacing;
+        /// on evenly spread stations, their distance; the smallest distance between
+        /// two stations too unless the finest block has a single interval, the
+        /// geometric mean being then larger). With a fixed relaxation
+        /// (relax_factor 0.05), below about 0.04 to 0.05 the stream lines oscillate
+        /// and the solver does not converge (an annulus rotor converges at 0.05 with
+        /// 21 and 31 stations, not with 41, never at 0.04 or below); with
+        /// local_relaxation it converges, in a number of iterations growing as its
+        /// inverse squared.
         double station_spacing{};
         /// why, when the stream lines could no longer be relocated. After
         /// Status::Diverged, solver_case's grid positions are those of the last
@@ -1087,17 +1093,16 @@ namespace yams::api
         return sc;
     }
 
-    /// Smallest distance between two neighbouring stations of a case along any
-    /// stream line, relative to the span of the station (see
-    /// Result::station_spacing): the inverse of the largest aspect ratio that
-    /// station_relaxation sees.
+    /// Smallest spacing of a station of a case (station_curvature_spacing),
+    /// relative to the span of the station (see Result::station_spacing): the
+    /// inverse of the largest aspect ratio that station_relaxation sees.
     inline double station_spacing(const SolverCase<double> &sc)
     {
         const auto &g = *sc.gi->g;
         const size_t nj = g.nCols();
         double spacing = std::numeric_limits<double>::max();
         for (size_t i = 0; i < g.nRows(); i++)
-            spacing = std::min(spacing, yams::station_min_spacing(g, i) / g(i, nj - 1).l);
+            spacing = std::min(spacing, yams::station_curvature_spacing(g, i) / g(i, nj - 1).l);
         return spacing;
     }
 
