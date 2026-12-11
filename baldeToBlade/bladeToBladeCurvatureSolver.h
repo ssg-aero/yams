@@ -130,8 +130,11 @@ namespace yams
         gbs::BSCfunction<T> abs_cur;
         // Stage info
         size_t z_;
-        T Mf;
-        T omg;
+        // the mass flow and the rotation speed: a stator with no flow until set (left
+        // uninitialised, a solver without setRotationSpeed turned at whatever speed
+        // the memory held)
+        T Mf{};
+        T omg{};
         // Gas: the meridional solver's model (R and cp, gamma follows)
         PerfectGas<T> gas_;
         // Stagnation line fix
