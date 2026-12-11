@@ -1847,6 +1847,32 @@ TEST_CASE("meridionalapi.wiesner_centrifugal_only")
     REQUIRE(res.warnings.size() == 1u);
     CHECK(res.warnings[0].find("blade row R1: not centrifugal") != std::string::npos);
 
+    // An axial rotor whose hub rises (0.5 to 0.6): r1 / r2 = 0.992, where Wiesner's
+    // correction takes sigma to about 0 (Vu reversed at the trailing edge, no
+    // work). Not clearly centrifugal: no slip, the run of the rotor without it,
+    // warned
+    {
+        auto pr = annulus_rotor();
+        pr.hub = straight(0., 0.5, 1., 0.6);
+        const double ratio = yams::api::row_radius_ratio(pr, 0);
+        CHECK(ratio > yams::api::wiesner_ratio_warning);
+        CHECK(ratio < 1.);
+        const auto ref = yams::api::solve(pr);
+        REQUIRE(ref.status == yams::api::Status::Converged);
+        pr.rows[0].slip = yams::api::Slip{.centrifugal_only = true};
+        const auto rr = yams::api::solve(pr);
+        REQUIRE(rr.status == yams::api::Status::Converged);
+        CHECK(rr.iterations == ref.iterations);
+        const auto &ga = *rr.solver_case.gi->g, &gb = *ref.solver_case.gi->g;
+        for (size_t j = 0; j < ga.nCols(); j++)
+        {
+            CHECK(ga(rr.rows[0].i_te, j).Vu == gb(ref.rows[0].i_te, j).Vu);
+            CHECK(ga(rr.rows[0].i_te, j).Vu > 0.);
+        }
+        REQUIRE(rr.warnings.size() == 1u);
+        CHECK(rr.warnings[0].find("blade row R1: not centrifugal") != std::string::npos);
+    }
+
     // on the centrifugal impeller, centrifugal_only changes nothing
     auto p1 = yams::tests::centrifugal_problem(), p2 = p1;
     p1.rows[0].slip = yams::api::Slip{};
