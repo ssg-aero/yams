@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <functional>
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -49,6 +51,11 @@ namespace yams::api
         /// Wiesner's model (wiesner_slip), for centrifugal impellers only
         std::function<double(double)> factor;
     };
+
+    /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
+    /// its correction takes sigma down to 0 as r1 / r2 goes to 1 (0.25 for 12
+    /// blades at 30 deg and r1 / r2 = 0.95). solve warns (Result::warnings).
+    inline constexpr double wiesner_ratio_warning = 0.9;
 
     /// Wiesner's slip factor (1967): sigma = 1 - sqrt(cos kappa2) / Z^0.7, kappa2 the
     /// trailing edge's metal angle from the meridional direction, Z the blade count.
@@ -169,6 +176,13 @@ namespace yams::api
         /// stream lines), else make_case refuses the case. Below it the mass flow and
         /// the stream lines' relocation are ill-conditioned.
         double min_crossing_cos{0.3};
+        /// Below this cos(phi + gamma) on the solution's grid, a warning
+        /// (Result::warnings): the solver does not integrate the terms of the radial
+        /// equilibrium in the meridional gradient of Vm along an oblique station
+        /// (doc/design/radial-channel.md, 1). Negligible in an axial channel, they
+        /// are not where Vm falls as 1 / r: on a radial diffuser, Vm r is wrong by
+        /// 4.9 % at cos(phi + gamma) = 0.894 and by 9.4 % at 0.707.
+        double warn_crossing_cos{0.9};
     };
 
     using yams::default_relax_constant;
@@ -205,6 +219,16 @@ namespace yams::api
      * outlet by default between the walls' ends, stations in between spread along the
      * mean arc length of the walls; a row edge without a trace (z_le, z_te) is then
      * the station of constant z, which each wall must reach once.
+     *
+     * Oblique stations: the solver does not integrate the radial equilibrium's terms
+     * in the meridional gradient of Vm (sin(phi + gamma) d(Vm^2 / 2) / dm, and those
+     * in ds / dm) along a station that is not normal to the stream lines
+     * (GridInfo::use_meridional_grad, experimental, is not used). Negligible in an
+     * axial channel, where Vm changes little along the stream lines, they are not in
+     * a radial part, Vm falling as 1 / r: on a radial diffuser Vm r is wrong by 4.9 %
+     * along stations at cos(phi + gamma) = 0.894 and by 9.4 % at 0.707, the run
+     * converging. Keep the stations close to normal to the flow there (edge traces,
+     * Station feet); solve warns under Options::warn_crossing_cos (Result::warnings).
      */
     struct Problem
     {
@@ -290,6 +314,13 @@ namespace yams::api
         std::vector<double> residual_mean;
         std::vector<RowStations> rows;
         SolverCase<double> solver_case;     ///< solved case: solver_case.gi->g(i, j), i station, j stream line
+        /// What makes a result less accurate without making it wrong, one sentence
+        /// each, to show as they are; empty for none. The status does not change.
+        /// - stations crossed under Options::warn_crossing_cos (how many points, the
+        ///   least value and where);
+        /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
+        ///   wiesner_ratio_warning.
+        std::vector<std::string> warnings;
     };
 
     /// Progress callback (iteration, residual max, residual mean); return false to cancel.
@@ -356,17 +387,9 @@ namespace yams::api
             /// is past one of its ends (the nearest point is the end, p beyond it).
             std::pair<double, int> project(const Vec2 &p) const
             {
-                size_t k_min = 0;
-                double d_min = std::numeric_limits<double>::max();
-                for (size_t k = 0; k < p_.size(); k++)
-                {
-                    const double d = std::hypot(p_[k][0] - p[0], p_[k][1] - p[1]);
-                    if (d < d_min)
-                    {
-                        d_min = d;
-                        k_min = k;
-                    }
-                }
+                const auto nearest = std::ranges::min_element(
+                    p_, {}, [&p](const Vec2 &q) { return (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]); });
+                const size_t k_min = static_cast<size_t>(nearest - p_.begin());
                 double a = u_[k_min > 0 ? k_min - 1 : 0], b = u_[std::min(k_min + 1, u_.size() - 1)];
                 auto dist2 = [&](double u)
                 {
@@ -533,18 +556,32 @@ namespace yams::api
                         throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
                     return z;
                 }
-                std::optional<size_t> k_cross;
-                for (size_t k = 1; k < p_.size(); k++)
+                // the places the wall reaches z: a sample exactly at z, or an interval
+                // whose ends are on either side of it
+                std::optional<size_t> k_touch, k_cross;
+                size_t contacts = 0;
+                for (size_t k = 0; k < p_.size(); k++)
                 {
-                    const double a = p_[k - 1][0] - z, b = p_[k][0] - z;
-                    if ((a <= 0. && b > 0.) || (a >= 0. && b < 0.) || (k + 1 == p_.size() && b == 0.))
+                    if (p_[k][0] == z)
                     {
-                        if (k_cross)
-                            throw std::invalid_argument(std::string("yams: the ") + name_ + " reaches z = " + std::to_string(z) +
-                                                        " more than once: give the station by its feet or its trace");
-                        k_cross = k;
+                        contacts++;
+                        k_touch = k;
+                    }
+                    if (k > 0)
+                    {
+                        const double a = p_[k - 1][0] - z, b = p_[k][0] - z;
+                        if ((a < 0. && b > 0.) || (a > 0. && b < 0.))
+                        {
+                            contacts++;
+                            k_cross = k;
+                        }
                     }
                 }
+                if (contacts > 1)
+                    throw std::invalid_argument(std::string("yams: the ") + name_ + " reaches z = " + std::to_string(z) +
+                                                " more than once: give the station by its feet or its trace");
+                if (k_touch)
+                    return s_[*k_touch];
                 if (!k_cross)
                     throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
                 double a = u_[*k_cross - 1], b = u_[*k_cross];
@@ -941,12 +978,9 @@ namespace yams::api
             {
                 if (row.slip->factor)
                 {
-                    for (size_t d = 0; d <= 20; d++)
-                    {
-                        const double sigma = row.slip->factor(d / 20.);
-                        if (!(sigma >= 0. && sigma <= 1.))
-                            throw std::invalid_argument("yams: blade row " + row.name + "'s slip factor is not in [0, 1]");
-                    }
+                    if (!std::ranges::all_of(std::views::iota(0, 21), [&f = row.slip->factor](int d)
+                                             { const double sigma = f(d / 20.); return sigma >= 0. && sigma <= 1.; }))
+                        throw std::invalid_argument("yams: blade row " + row.name + "'s slip factor is not in [0, 1]");
                     b.slip = row.slip->factor;
                 }
                 else
@@ -977,10 +1011,10 @@ namespace yams::api
             for (size_t i = 0; i < gs.nRows(); i++)
                 for (size_t j = 0; j < gs.nCols(); j++)
                     if (!(gs(i, j).cgp >= opt.min_crossing_cos))
-                        throw std::invalid_argument(
-                            "yams: the flow crosses station " + std::to_string(i) + " at stream line " + std::to_string(j) +
-                            " at cos(phi + gamma) = " + std::to_string(gs(i, j).cgp) + ", under min_crossing_cos " +
-                            std::to_string(opt.min_crossing_cos) + ": a station too close to the stream lines' direction (a row edge lying along the flow)");
+                        throw std::invalid_argument(std::format(
+                            "yams: the flow crosses station {} at stream line {} at cos(phi + gamma) = {:.6f}, under min_crossing_cos {}: "
+                            "a station too close to the stream lines' direction (a row edge lying along the flow)",
+                            i, j, gs(i, j).cgp, opt.min_crossing_cos));
         }
 
         // The stations keep their shapes: the stream lines move along them
@@ -1102,6 +1136,36 @@ namespace yams::api
         for (size_t i = 0; i < g.nRows(); i++)
             res.mass_flow_error = std::max(res.mass_flow_error,
                                            std::abs(yams::compute_massflow(*sc.gi, i) - sc.inlet.Mf) / sc.inlet.Mf);
+        // warnings: oblique stations, Wiesner's slip near its limit
+        {
+            size_t n_oblique = 0, i_min = 0, j_min = 0;
+            for (size_t i = 0; i < g.nRows(); i++)
+                for (size_t j = 0; j < g.nCols(); j++)
+                {
+                    if (g(i, j).cgp < pb.options.warn_crossing_cos)
+                        n_oblique++;
+                    if (g(i, j).cgp < g(i_min, j_min).cgp)
+                        i_min = i, j_min = j;
+                }
+            if (n_oblique > 0)
+                res.warnings.push_back(std::format(
+                    "{} points where the flow crosses its station at cos(phi + gamma) under {}, the least {:.3f} at station {}, "
+                    "stream line {}: along oblique stations Vm misses the terms of its meridional gradient (Vm r about 5 % "
+                    "off at 0.9 on a radial diffuser)",
+                    n_oblique, pb.options.warn_crossing_cos, g(i_min, j_min).cgp, i_min, j_min));
+            const size_t nj = g.nCols();
+            auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+            for (size_t r = 0; r < pb.rows.size() && r < res.rows.size(); r++)
+                if (pb.rows[r].slip && !pb.rows[r].slip->factor)
+                {
+                    const double ratio = rms(res.rows[r].i_le) / rms(res.rows[r].i_te);
+                    if (ratio > wiesner_ratio_warning)
+                        res.warnings.push_back(std::format(
+                            "blade row {}: Wiesner's slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
+                            "(sigma falls to 0 as r1 / r2 goes to 1): give the slip factor",
+                            pb.rows[r].name, ratio, wiesner_ratio_warning));
+                }
+        }
         if (!finite || sc.diverged)
             res.status = Status::Diverged;
         else if (sc.cancelled)

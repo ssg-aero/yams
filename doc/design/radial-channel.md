@@ -41,9 +41,42 @@ Les dérivées en m et l, la courbure (double dérivation de φ ou trois points)
 relaxation locale (rapport d'aspect, Mach méridien) sont toutes géométriques. Aucune
 ne fait intervenir z en propre.
 
-**Conclusion : le travail est dans l'API (`make_case`) et dans l'aube-à-aube, pas dans
-le cœur méridien.** Le cœur sera tout de même validé sur un cas radial (§ 4), car il
-n'a jamais tourné sur des stations axiales.
+**Limite constatée après coup (3e vérification) : les stations obliques.**
+
+- Les termes en sin(φ + γ)·d(Vm²/2)/dm et en ds/dm (`K3`, `K4`, `F3` dans
+  `eqcurvaturesolver.h`) ne sont calculés que si `GridInfo::use_meridional_grad` est
+  vrai. L'API ne l'active jamais : ils valent 0, et le cœur, tel qu'il tourne par
+  l'API, n'intègre pas ces termes. Les formules ci-dessus valent pour toute
+  orientation ; le code qui tourne ne les applique entièrement que sur des stations
+  normales aux lignes de courant.
+- En axial, c'est négligeable : dVm/dm est petit et les stations presque normales.
+- En radial, non : Vm ∝ 1/r, donc dVm/dm ~ Vm/r. Sur le diffuseur lisse, entrée et
+  sortie données par des pieds décalés de 10 % et 20 % de la longueur des carters
+  (test `radial_diffuser_oblique_stations`) :
+
+  | Décalage des pieds | cos(φ + γ) min. | Écart max. sur ρ·Vm·r | Écart des lignes de courant |
+  |---|---|---|---|
+  | 0 | 1 | < 1e-4 | 0 |
+  | 10 % | 0,894 | 4,9 % | 1,2 % de b |
+  | 20 % | 0,707 | 9,4 % | 2,3 % de b |
+
+  Le calcul converge pourtant. Vm reste presque uniforme le long de la station au
+  lieu de suivre 1/r.
+- Activer `use_meridional_grad` aggrave le résultat (15 % à 26,6°, divergence à 45°,
+  selon la vérification) : ce chemin, expérimental, est cassé, et ce défaut est
+  antérieur à la branche.
+- En attendant la décision sur la réparation de fond (dans cette PR ou dans une
+  suite) :
+  - le seuil de refus reste 0,3 : le centrifuge de tbf a des points à 0,88 ;
+  - sous `Options::warn_crossing_cos` (0,9), `solve` ajoute un avertissement à
+    `Result::warnings` : le nombre de points, la valeur minimale et sa position ;
+  - la doc de `Problem` le dit, et recommande des stations proches de la normale à
+    l'écoulement dans les parties radiales.
+
+**Conclusion : le travail est dans l'API (`make_case`) et dans l'aube-à-aube ; le cœur
+méridien n'a pas été retouché, mais il n'est exact en radial que sur des stations
+normales aux lignes de courant (ci-dessus).** Il est validé sur des cas radiaux (§ 4),
+car il n'avait jamais tourné sur des stations axiales.
 
 ## 2. Forme de l'API proposée
 
@@ -142,6 +175,12 @@ en fin de struct.
   bit à bit** : vérifié sur Rotor 37 (grille et solution), sur un moyeu bossu avec une
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux.
+  - Cette identité au bit près vaut pour le **méridien** seulement. L'aube-à-aube ne
+    l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
+    (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
+    (`test_b2b_thickness.py`).
+- **Nouveaux avertissements :** `Result::warnings` (stations obliques, Wiesner près de
+  r₁/r₂ = 1 ; § 1 et § 2.8). Le statut ne change pas.
 - **Un cas accepté aujourd'hui peut devenir refusé :** un cas axial dont un bord est
   très couché le long de l'écoulement, sous `Options::min_crossing_cos` (§ 2.7). Le
   refus a lieu dans `make_case` sur la grille initiale, ou en `Status::Diverged`
@@ -249,6 +288,11 @@ struct BladeRow
     correction : sur une rangée axiale, le glissement relève de la déviation (`dev`),
     et un σ_W silencieux (≈ 0,85 à Z = 12) y serait faux. Un facteur donné reste
     possible sur toute rangée.
+  - **Près de r₁/r₂ = 1,** une rangée à peine centrifuge est acceptée, mais la
+    correction y fait tomber σ vers 0 (σ ≈ 0,25 pour Z = 12, κ₂ = 30°, r₁/r₂ = 0,95) :
+    c'est hors de la base expérimentale du modèle. Au-delà de r₁/r₂ = 0,9
+    (`wiesner_ratio_warning`), `solve` ajoute un avertissement à `Result::warnings`,
+    qui conseille un facteur donné.
   - Pour r₁ < r₂ et ε < r₁/r₂, le terme (r₁/r₂ − ε)/(1 − ε) est dans ]0, 1[, même
     quand ε → 1 (κ₂ → 90°). σ est de plus borné à [0, 1].
   - Un facteur donné hors de [0, 1] (vérifié en 21 points de l) est refusé.
@@ -399,6 +443,17 @@ Chaque étape est un commit de `feat/radial-channel`.
     plancher (il finit en `FlowReversal` sans glissement).
   - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge en ~270
     itérations dans les trois cas.
+- **3e vérification :**
+  - Stations obliques en radial : erreur bornée et documentée (§ 1), avertissement
+    sous cos(φ + γ) = 0,9.
+  - `Wall::c_of_z` sur un carter exactement à z constant (degré 1) rendait le point
+    de fin. Un échantillon à z₀ compte désormais comme contact, et deux contacts ou
+    plus sont refusés (test).
+  - Indépendance au raffinement, canal centrifuge sans aube, à 31, 61 et 121
+    stations. À l'entrée, qui voit la courbure du coude, l'écart est de 0,29 % puis de
+    0,14 % (ordre 1). À la sortie, dans le diffuseur, il est de 3e-5 sur toutes les
+    grilles.
+  - Wiesner corrigé calculé à la main (κ₂ = 0, Z = 12, r₁/r₂ = 0,8) : σ = 0,651048.
 - **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`
   ni `Mf`. Sans `setRotationSpeed`, la convergence changeait d'un calcul à l'autre.
 

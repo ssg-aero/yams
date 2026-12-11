@@ -84,22 +84,19 @@ namespace yams
                 // of phi along the stations; cos and sin are periodic).
                 if (i > 0)
                 {
-                    const T prev = g(i - 1, j).phi;
-                    while (g(i, j).phi - prev > std::numbers::pi_v<T>)
-                        g(i, j).phi -= 2. * std::numbers::pi_v<T>;
-                    while (g(i, j).phi - prev < -std::numbers::pi_v<T>)
-                        g(i, j).phi += 2. * std::numbers::pi_v<T>;
+                    // only on a jump: below pi apart, phi stays as atan2 gives it
+                    const T d = g(i, j).phi - g(i - 1, j).phi;
+                    if (std::abs(d) > std::numbers::pi_v<T>)
+                        g(i, j).phi = g(i - 1, j).phi + std::remainder(d, 2. * std::numbers::pi_v<T>);
                 }
                 drqdl = D1_O2_j(g, i, j, fr, fl);
                 dzqdl = D1_O2_j(g, i, j, fz, fl);
                 g(i,j).gam = atan2(dzqdl, drqdl); // Span line angle
                 if (j > 0) // continuous along the station
                 {
-                    const T prev = g(i, j - 1).gam;
-                    while (g(i, j).gam - prev > std::numbers::pi_v<T>)
-                        g(i, j).gam -= 2. * std::numbers::pi_v<T>;
-                    while (g(i, j).gam - prev < -std::numbers::pi_v<T>)
-                        g(i, j).gam += 2. * std::numbers::pi_v<T>;
+                    const T d = g(i, j).gam - g(i, j - 1).gam;
+                    if (std::abs(d) > std::numbers::pi_v<T>)
+                        g(i, j).gam = g(i, j - 1).gam + std::remainder(d, 2. * std::numbers::pi_v<T>);
                 }
                 // if(i==0)
                 // {

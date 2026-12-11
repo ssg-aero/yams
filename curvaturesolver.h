@@ -1,4 +1,5 @@
 #pragma once
+#include <format>
 #include <eqcurvaturesolver.h>
 #include <meridionalsolvercase.h>
 #include <gridmetrics.h>
@@ -1137,9 +1138,9 @@ namespace yams
             for (size_t i{}; i < ni; i++)
                 for (size_t j{}; j < nj; j++)
                     if (!(g(i, j).cgp > 0. && g(i, j).cgp >= gi.min_crossing_cos))
-                        throw SolverDivergence("the flow crosses station " + std::to_string(i) + " at stream line " + std::to_string(j) +
-                                               " at cos(phi + gamma) = " + std::to_string(g(i, j).cgp) + ", under " +
-                                               std::to_string(gi.min_crossing_cos) + " (GridInfo::min_crossing_cos)");
+                        throw SolverDivergence(std::format("the flow crosses station {} at stream line {} at cos(phi + gamma) = {:.6f}, "
+                                                           "under {} (GridInfo::min_crossing_cos)",
+                                                           i, j, g(i, j).cgp, gi.min_crossing_cos));
             // update convergence criteria
             converged = delta_pos_moy < tol_pos;
             count_geom++;

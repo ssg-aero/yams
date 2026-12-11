@@ -1517,3 +1517,134 @@ TEST_CASE("meridionalapi.slip_domain")
     // radial blades (kappa2 = 0), 12 of them, no correction at r1 / r2 = 0.4
     CHECK(wiesner_slip(0., 12., 0.02, 0.05) == doctest::Approx(1. - 1. / std::pow(12., 0.7)));
 }
+
+TEST_CASE("meridionalapi.radial_diffuser_oblique_stations")
+{
+    // The radial diffuser with its inlet and outlet given by feet shifted by 10 % and
+    // 20 % of the walls' length: stations inclined at 26.6 and 45 deg. The exact flow
+    // is a source flow, rho Vm r constant, stream lines at constant z. The solver
+    // does not integrate the radial equilibrium's terms in the meridional gradient
+    // of Vm along oblique stations (doc/design/radial-channel.md, 1): Vm stays
+    // nearly even along them. This test bounds today's error, and warns when it
+    // shrinks: update it then.
+    for (auto [shift, c_min, err_min, err_max] : {std::tuple{0., 1., 0., 1e-3}, std::tuple{0.1, 0.894, 0.04, 0.055},
+                                                  std::tuple{0.2, 0.707, 0.08, 0.10}})
+    {
+        CAPTURE(shift);
+        auto pb = radial_diffuser();
+        pb.inlet.Vu = [](double) { return 0.; };
+        pb.inlet_station = yams::api::Station{.hub = shift, .shroud = 0.};
+        pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1. - shift};
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        double mean = 0., c = 1.;
+        for (const auto &p : g)
+        {
+            mean += p.rho * p.Vm * p.y / double(g.nRows() * g.nCols());
+            c = std::min(c, p.cgp);
+        }
+        double err = 0.;
+        for (const auto &p : g)
+            err = std::max(err, std::abs(p.rho * p.Vm * p.y / mean - 1.));
+        CHECK(c == doctest::Approx(c_min).epsilon(1e-3));
+        CHECK(err >= err_min);
+        CHECK(err < err_max);
+        // warned under cos(phi + gamma) = 0.9
+        CHECK(res.warnings.size() == (shift > 0. ? 1u : 0u));
+        if (shift > 0.)
+            CHECK(res.warnings[0].find("cos(phi + gamma)") != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.c_of_z_flat_wall")
+{
+    // A wall at exactly one z (a radial wall of degree 1): it reaches that z all
+    // along, refused; a wall reaching z once, at a sample or between two
+    using yams::api::detail::Wall;
+    using yams::api::detail::WallCoord;
+    const auto flat = straight(0.02, 0.1, 0.02, 0.2);
+    const Wall w{flat, "hub", WallCoord::ArcLength};
+    CHECK_THROWS_AS(w.c_of_z(0.02), std::invalid_argument);
+    CHECK_THROWS_AS(w.c_of_z(0.03), std::invalid_argument);
+    const auto slope = straight(0., 0.1, 1., 0.2);
+    const Wall s{slope, "hub", WallCoord::ArcLength};
+    CHECK(s.c_of_z(0.) == doctest::Approx(0.).scale(1.));
+    CHECK(s.c_of_z(1.) == doctest::Approx(s.length()));
+    CHECK(s.c_of_z(0.3) == doctest::Approx(0.3 * s.length()));
+    // a bend that comes back to z = 1 at its end, having stayed there: refused
+    const Curve2d bent{{{0., 0.5}, {1., 0.5}, {1., 0.8}}, {0., 0., 0.5, 1., 1.}, 1};
+    const Wall b{bent, "hub", WallCoord::ArcLength};
+    CHECK_THROWS_AS(b.c_of_z(1.), std::invalid_argument);
+    CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
+}
+
+TEST_CASE("meridionalapi.wiesner_by_hand")
+{
+    // Radial blades (kappa2 = 0), Z = 12, r1 / r2 = 0.8, over eps = exp(-8.16 / 12):
+    // sigma_W = 1 - 1 / 12^0.7 = 0.824380, eps = 0.506617,
+    // x = (0.8 - eps) / (1 - eps) = 0.594635, sigma = sigma_W (1 - x^3) = 0.651048
+    CHECK(yams::api::wiesner_slip(0., 12., 0.04, 0.05) == doctest::Approx(0.6510479).epsilon(1e-6));
+    // under eps, no correction
+    CHECK(yams::api::wiesner_slip(0., 12., 0.025, 0.05) == doctest::Approx(0.8243802).epsilon(1e-6));
+}
+
+TEST_CASE("meridionalapi.wiesner_warning")
+{
+    // A rotor in a channel that rises a little: r1 / r2 = 0.98, Wiesner's slip
+    // outside the impellers it was fitted on, warned
+    auto pb = annulus_rotor();
+    pb.hub = straight(0., 0.5, 1., 0.6);
+    pb.shroud = straight(0., 1.0, 1., 1.1);
+    pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pb.rows[0].slip = yams::api::Slip{};
+    pb.options.max_geom = 5;
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.warnings.size() == 1);
+    CHECK(res.warnings[0].find("Wiesner") != std::string::npos);
+    // a given factor: no warning
+    pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
+    CHECK(yams::api::solve(pb).warnings.empty());
+}
+
+TEST_CASE("meridionalapi.centrifugal_refinement")
+{
+    // The centrifugal channel without blades, 31, 61 and 121 stations, the same
+    // inlet and outlet stations. At the inlet, which sees the bend's curvature
+    // downstream, the flow converges with the grid at first order (0.29 % between
+    // 31 and 61 stations, 0.14 % between 61 and 121). At the outlet, in the radial
+    // diffuser without curvature, it is the same on every grid (3e-5 apart, the
+    // noise of the mass flow's integration).
+    std::vector<yams::api::Result> res;
+    for (size_t n : {31u, 61u, 121u})
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows.clear();
+        pb.inlet.Vu = [](double) { return 20.; };
+        pb.options.n_stations = n;
+        pb.options.tol_rel_pos = 1e-8; // the differences between grids above the solver's
+        pb.options.max_geom = 20000;
+        res.push_back(yams::api::solve(pb));
+        CAPTURE(n);
+        REQUIRE(res.back().status == yams::api::Status::Converged);
+    }
+    // the largest relative difference of Vm and of the stream lines' z at a station
+    auto diff = [](const yams::api::Result &a, const yams::api::Result &b, bool outlet)
+    {
+        const auto &ga = *a.solver_case.gi->g, &gb = *b.solver_case.gi->g;
+        const size_t ia = outlet ? ga.nRows() - 1 : 0, ib = outlet ? gb.nRows() - 1 : 0, nj = ga.nCols();
+        const double span = std::hypot(ga(ia, 0).x - ga(ia, nj - 1).x, ga(ia, 0).y - ga(ia, nj - 1).y);
+        double d = 0.;
+        for (size_t j = 0; j < nj; j++)
+        {
+            d = std::max(d, std::abs(ga(ia, j).Vm / gb(ib, j).Vm - 1.));
+            d = std::max(d, std::hypot(ga(ia, j).x - gb(ib, j).x, ga(ia, j).y - gb(ib, j).y) / span);
+        }
+        return d;
+    };
+    const double d1 = diff(res[0], res[1], false), d2 = diff(res[1], res[2], false);
+    CHECK(d1 < 5e-3);
+    CHECK(d2 < 0.6 * d1);
+    CHECK(diff(res[0], res[1], true) < 1e-4);
+    CHECK(diff(res[1], res[2], true) < 1e-4);
+}
