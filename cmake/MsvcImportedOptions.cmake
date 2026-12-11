@@ -14,6 +14,51 @@
 # change is made on yams' own view of the imported targets, which is not
 # exported. Tested by tests/cmake/msvc_options.cmake (cmake -P, through ctest).
 
+# Whether an option is MSVC's: a whole option (/permissive-, -utf-8), or a
+# generator expression whose payload is one ($<$<CXX_COMPILER_ID:MSVC>:/W4>).
+# The payload follows the first `:` at the expression's own level, not one
+# inside its condition nor a drive letter after it:
+# $<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=D:/bld=.> is not MSVC's.
+function(yams_is_msvc_option option out)
+    set(result FALSE)
+    if(option MATCHES "^(/[A-Za-z][^ ]*|-utf-8)$")
+        set(result TRUE)
+    elseif(option MATCHES "^\\$<.*>$")
+        string(LENGTH "${option}" n)
+        set(depth 0)
+        set(i 0)
+        set(colon -1)
+        while(i LESS n)
+            string(SUBSTRING "${option}" ${i} 2 two)
+            string(SUBSTRING "${option}" ${i} 1 c)
+            if(two STREQUAL "$<")
+                math(EXPR depth "${depth} + 1")
+                math(EXPR i "${i} + 2")
+                continue()
+            endif()
+            if(c STREQUAL ">")
+                math(EXPR depth "${depth} - 1")
+                math(EXPR last "${n} - 1")
+                if(depth EQUAL 0 AND NOT i EQUAL last)
+                    # several expressions side by side: not one payload
+                    set(colon -1)
+                    break()
+                endif()
+            elseif(c STREQUAL ":" AND depth EQUAL 1 AND colon LESS 0)
+                set(colon ${i})
+            endif()
+            math(EXPR i "${i} + 1")
+        endwhile()
+        if(colon GREATER_EQUAL 0)
+            math(EXPR start "${colon} + 1")
+            math(EXPR length "${n} - ${colon} - 2")
+            string(SUBSTRING "${option}" ${start} ${length} payload)
+            yams_is_msvc_option("${payload}" result)
+        endif()
+    endif()
+    set(${out} ${result} PARENT_SCOPE)
+endfunction()
+
 # Splits a list of compile options into the ones to keep, the MSVC ones to drop
 # and the unbalanced ones (kept). An option is MSVC's when it is the whole
 # option, or the whole payload of a generator expression:
@@ -49,10 +94,13 @@ function(yams_split_msvc_options options kept_var dropped_var unbalanced_var)
             # more `>` than `$<`: not ours to judge
             list(APPEND unbalanced "${pending}")
             list(APPEND kept "${pending}")
-        elseif(pending MATCHES "^(/[A-Za-z][^ ]*|-utf-8)$" OR pending MATCHES "^\\$<.*:(/[A-Za-z][^:>]*|-utf-8)>$")
-            list(APPEND dropped "${pending}")
         else()
-            list(APPEND kept "${pending}")
+            yams_is_msvc_option("${pending}" is_msvc)
+            if(is_msvc)
+                list(APPEND dropped "${pending}")
+            else()
+                list(APPEND kept "${pending}")
+            endif()
         endif()
         unset(pending)
         unset(pending_set)

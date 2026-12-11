@@ -22,6 +22,14 @@ expect("$<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>" ""
 expect("-fmacro-prefix-map=D:/bld=." "-fmacro-prefix-map=D:/bld=." "" "")
 expect("-I$<INSTALL_PREFIX>/include" "-I$<INSTALL_PREFIX>/include" "" "")
 expect("-DFOO=a:/b" "-DFOO=a:/b" "" "")
+# a drive letter in the payload of a generator expression: kept
+expect("$<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=D:/bld=.>" "$<$<COMPILE_LANGUAGE:CXX>:-fmacro-prefix-map=D:/bld=.>" "" "")
+expect("$<BUILD_INTERFACE:-IC:/inc>" "$<BUILD_INTERFACE:-IC:/inc>" "" "")
+expect("$<$<CONFIG:Release>:-DFOO=a:/b>" "$<$<CONFIG:Release>:-DFOO=a:/b>" "" "")
+# an MSVC option in a nested generator expression: dropped
+expect("$<$<CONFIG:Release>:$<$<CXX_COMPILER_ID:MSVC>:/O2>>" "" "$<$<CONFIG:Release>:$<$<CXX_COMPILER_ID:MSVC>:/O2>>" "")
+# two expressions side by side: not one payload, kept
+expect("$<1:-O2>$<1:/W4>" "$<1:-O2>$<1:/W4>" "" "")
 # one branch of $<IF:...> only: kept
 expect("$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall>" "$<IF:$<CXX_COMPILER_ID:MSVC>,/W4,-Wall>" "" "")
 # a generator expression with `;` is one option, kept whole
