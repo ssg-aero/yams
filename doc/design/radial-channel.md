@@ -79,17 +79,29 @@ struct Problem
 {
     Curve2d hub, shroud;
     std::vector<BladeRow> rows;
-    /// The inlet and the outlet stations; by default, see below
+    Inlet inlet; Gas gas; Options options;
+    /// The inlet and the outlet stations; by default, see below. At the end of
+    /// the struct: a positional aggregate initialisation of the fields before
+    /// them still compiles.
     std::optional<Station> inlet_station;
     std::optional<Station> outlet_station;
-    Inlet inlet; Gas gas; Options options;
 };
 ```
+
+Les champs nouveaux de `BladeRow` (§ 2.8) et d'`Options` (§ 2.7) sont eux aussi ajoutés
+en fin de struct.
 
 - **Entrée et sortie par défaut.**
   - Si les deux carters ont un z croissant (seul cas accepté aujourd'hui), on garde
     le comportement actuel : z constant en `max(z début)` et `min(z fin)`.
   - Sinon, ce sont les segments entre les bouts des carters, pieds {0, 0} et {1, 1}.
+  - Ce segment suppose des carters qui commencent et finissent en face l'un de
+    l'autre. S'il sort du canal (un carter commence bien avant l'autre, ou un carter
+    bombé passe au-dessus du segment), il est **refusé** avec un message qui demande de
+    donner la station par ses pieds. On ne le coupe pas : la coupe déplacerait la
+    station sans que l'appelant le sache.
+  - Ce contrôle porte sur tous les points de forme des stations dures (≈ 100 par
+    station), pas seulement sur les nœuds de la grille.
 - **Stations intermédiaires.**
   - Leurs pieds sont mélangés en abscisse curviligne entre les deux stations dures
     voisines.
@@ -118,14 +130,15 @@ struct Problem
   polylignes (≈ 100 points), et non plus sur z point par point.
 - Les rangées restent données dans l'ordre de l'écoulement. tbf les triera par le pied
   de leur BA sur le moyeu, plus par `zStart`.
-- Le test « une station sort du canal » devient un test d'appartenance au polygone du
-  canal (moyeu, sortie, carter à rebours, entrée), au lieu de `r_hub(z) < r < r_shroud(z)`.
+- Le test « une station sort du canal » devient un test de côté : le point doit être à
+  gauche du moyeu et à droite du carter (§ 2.6), au lieu de `r_hub(z) < r < r_shroud(z)`.
 
 ### 2.5 Compatibilité
 
 - **Aucune rupture de source.** Tous les champs actuels gardent leur sens.
 - **Cas axiaux et mixtes** (carters à z croissant, sans `inlet_station`/`outlet_station`) :
-  les carters y sont suivis par z, comme avant. Grilles et solutions sont **identiques
+  les carters y sont suivis par z **par défaut**, comme avant : la répartition des
+  stations en z est gardée pour ne pas déplacer les résultats des consommateurs actuels. Grilles et solutions sont **identiques
   bit à bit** : vérifié sur Rotor 37 (grille et solution), sur un moyeu bossu avec une
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux.
@@ -137,7 +150,12 @@ struct Problem
   - trier les rangées par le pied de leur BA ;
   - abandonner le repli `zStart`/`zEnd`. En abscisse curviligne, un bord sans trace est la
     droite z = cte : elle est refusée si un carter atteint ce z plus d'une fois, comme le
-    BF du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale.
+    BF du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale ;
+  - **corriger ses poids de débit** : `MeridionalCheck.cpp:43-53` intègre ρ·Vm·r·dl sans
+    cos(φ + γ). C'est faux dès que la station n'est pas orthogonale aux lignes de
+    courant (bords inclinés, coude, partie radiale). Il faut utiliser
+    `yams::compute_massflow` ou le poids `f_mf` (ρ·Vm·cos(φ+γ)·r·dl) ;
+  - **corriger le signe de ses angles métal** (§ 4).
 
 ### 2.6 Écarts à la proposition (implémentation)
 
@@ -149,6 +167,65 @@ struct Problem
   couper les traces, à orienter une trace et à vérifier que les stations restent dans
   le canal.
 
+### 2.7 Conditions géométriques contrôlées dans `make_case`
+
+- **L'écoulement traverse les stations : cos(φ + γ) ≥ `Options::min_crossing_cos`
+  (0,3 par défaut, soit 72,5° d'obliquité au plus).**
+  - Contrôlé sur la grille initiale, en chaque nœud. φ suit les lignes de la grille,
+    γ suit les stations.
+  - Sous le seuil, le débit (en cos(φ + γ)) et la relocalisation des lignes de courant
+    sont mal conditionnés. Le cas est **refusé**, avec la station, la ligne et la valeur.
+  - Le coude à 90° du centrifuge le passe, et un test le couvre. Un bord très couché
+    le long de l'écoulement est refusé (test).
+- **φ continu le long des lignes de courant.**
+  - `compute_angles` déroule φ (et γ, le long des stations) par multiples de 2π, pour
+    qu'il ne saute pas au passage de ±180°.
+  - La courbure, dérivée de φ en m (`compute_curvature`), reste donc juste dans un
+    canal de retour (z redescendant puis r décroissant) : aucune borne sur φ.
+  - Les termes en sin φ, cos γ et cos(φ + γ) ne changent pas (fonctions périodiques).
+  - Les canaux axiaux restent identiques : leur φ est dans ]−90°, 90°[ et n'est pas
+    déroulé.
+
+### 2.8 Glissement en sortie de rangée (aube équivalente)
+
+En mode DIRECT, β de sortie = angle métal : sur une roue centrifuge, le travail est
+surestimé de 10 à 20 %, et un critère « travail d'Euler cohérent avec l'angle de
+sortie » serait vrai par construction. Le glissement entre donc dans le périmètre.
+
+```cpp
+/// The slip at a row's trailing edge: Vu2 = sigma U2 + Vm2 tan(kappa2)
+struct Slip
+{
+    /// sigma(l), l in [0, 1] from hub to shroud; when not given, Wiesner's model
+    std::function<double(double)> factor;
+};
+struct BladeRow
+{
+    ...                              // the fields of today, unchanged
+    std::optional<Slip> slip;        ///< none: the flow leaves at the metal angle
+    /// Splitter blades of the row (equivalent blade): they count in the slip
+    /// model's blade count, Z = blade_count + splitter_count
+    size_t splitter_count{};
+};
+```
+
+- **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ l'angle métal au BF mesuré depuis la
+  direction méridienne, Z = `blade_count` + `splitter_count`.
+  - Correction du rapport des rayons : si r₁/r₂ > ε = exp(−8,16 cos κ₂ / Z), alors
+    σ = σ_W·[1 − ((r₁/r₂ − ε)/(1 − ε))³].
+  - r₁ et r₂ sont les rayons de la ligne de courant au BA et au BF, à l'itération
+    courante.
+- **Application.** Le glissement s'ajoute à l'angle imposé dans la rangée,
+  progressivement de 0 au BA à 1 au BF, comme la déviation de `BladeInfo::dev` :
+  tan β = tan κ − w·(1 − σ)·ωr/Vm, où w est la fraction de m entre le BA et le BF.
+  - Au BF, cela donne Vu₂ = σU₂ + Vm₂ tan κ₂.
+  - Vm est celui de l'itération courante (retardé, comme la corrélation de déviation
+    existante).
+  - Dans le solveur, c'est `BladeInfo::slip(l, r₁, r₂)` → σ.
+- **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
+  agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
+  équivalente) pourra venir plus tard par `BladeInfo::tb`.
+
 ## 3. Aube-à-aube (`streamtube.h`, `BladeToBladeCurvatureSolver`)
 
 - `PH = atan2(dR/dM, dZ/dM)` au lieu de `atan(dR/dZ)`. C'est valable en radial et
@@ -158,8 +235,12 @@ struct Problem
   avec τ = b / cos φ.
   - `setDr` reste comme alias (b = τ |cos φ|) pour les appelants actuels.
   - `make_b2b_case` ne refuse plus les lignes quasi radiales.
-- **À vérifier dans le code :** les autres usages de `CP`, `SP` et `G4`. Les termes en
-  sin φ (Coriolis, 2ω r sin φ cos β) sont déjà généraux.
+- **Autres usages de `CP`, `SP` et `G4` (vérifiés).**
+  - `G4` (dr/dm désormais) ne sert qu'à φ.
+  - `SP` entre dans le terme de Coriolis 2ω r sin φ cos β de l'équation des gradients
+    d'entrée et de sortie (`bladeToBladeCurvatureSolver.h`, calcul de `Q_`) : il est
+    juste en radial (sin φ = 1) dès que φ vient d'atan2.
+  - `CP` ne sert plus que dans le débit sous `setDr`.
 
 ## 4. Validation
 
@@ -174,8 +255,15 @@ struct Problem
 3. **Roue centrifuge, puis diffuseur lisse jusqu'à R3 = 1,5·R2.**
    - Le cas test est le gabarit de tbf : carters et traces reconstitués depuis tbf, comme
      `tests/propeller_case.h`, prolongés radialement de 0,5·R2.
-   - On vérifie : la convergence, le travail d'Euler cohérent avec l'angle de sortie,
-     r·Vu conservé dans le diffuseur, et le débit.
+   - Sans glissement, on vérifie la convergence, le débit et r·Vu conservé dans le
+     diffuseur. Le travail d'Euler y est cohérent avec l'angle métal *par construction* :
+     ce n'est pas un critère.
+   - Avec glissement (Wiesner), on vérifie :
+     - au BF, Vu₂ = σU₂ + Vm₂ tan κ₂ avec le σ de Wiesner sur chaque ligne de courant ;
+     - le travail plus faible que sans glissement, dans le rapport attendu (≈ σ en
+       ordre de grandeur) ;
+     - avec 12 splitters (Z = 24), un σ plus grand et un travail compris entre les deux.
+     C'est l'effet du splitter.
 4. **Aube-à-aube** sur une ligne de courant de ce cas, dans la partie radiale de la roue :
    la condition de Kutta, le débit, et des angles cohérents avec le calcul méridien.
 5. **Non-régression :** tous les tests actuels (axiaux, Rotor 37) inchangés.
@@ -205,6 +293,11 @@ struct Problem
    son test.
 5. Aube-à-aube radial : `PH`, épaisseur normale, `make_b2b_case`. Test sur le cas
    centrifuge.
+6. Révision après relecture : champs nouveaux en fin de struct, refus d'une station par
+   défaut qui sort du canal, contrôle de cos(φ + γ), φ déroulé. Tests : coude, bord
+   couché refusé, canal de retour (courbure d'arcs concentriques sur un tour).
+7. Glissement (`Slip`, Wiesner, `splitter_count`). Tests : facteur donné, Wiesner sur
+   le centrifuge, effet du splitter.
 
 L'API Python (`pyams`) n'expose pas `meridionalapi.h`. Elle gagne seulement
 `BladeToBladeCurvatureSolver.setThickness` (étape 5).
@@ -235,9 +328,15 @@ Chaque étape est un commit de `feat/radial-channel`.
 - **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`
   ni `Mf`. Sans `setRotationSpeed`, la convergence changeait d'un calcul à l'autre.
 
-## 6. Splitter : aube équivalente ou deux aubes dans un canal (à trancher)
+## 6. Splitter : aube équivalente (décidé)
 
-Le splitter n'est pas implémenté dans cette branche. Voici les deux options.
+**Décision de Sébastien (2026-12-11) : l'aube équivalente (option A).**
+
+- Dans cette branche, le splitter entre par `BladeRow::splitter_count` dans le nombre
+  d'aubes du modèle de glissement (§ 2.8).
+- Le BA du splitter comme station dure dans la rangée, son angle métal propre et le
+  blocage viendront avec les épaisseurs, plus tard.
+- La comparaison qui a fondé la décision est gardée ci-dessous.
 
 **Ce que le modèle actuel voit d'une aube :**
 
@@ -257,12 +356,13 @@ Le splitter n'est pas implémenté dans cette branche. Voici les deux options.
 | API | `BladeRow::splitters` : {`le_trace`, `blade_count`, `metal_angle` optionnel, épaisseur}, BF commun ou propre | deux `BladeRow` de même rpm autorisées à se chevaucher, plus une règle de fusion |
 | Aube-à-aube | il faut un passage à deux aubes (pas 2π/Z, aube principale + splitter) : c'est un travail propre à l'aube-à-aube, et il est le même dans les deux options | idem |
 
-**Recommandation : A.**
+**Recommandation : A (retenue).**
 
 - En méridien, B se ramène à A : un seul angle par point.
 - B coûte une refonte du modèle de données pour un résultat identique.
 - A ne prend son sens qu'avec le blocage (épaisseurs) ou un modèle de glissement en
   sortie de roue. Il faudrait donc les ajouter à l'API en même temps.
 
-**En attendant, côté tbf :** ignorer le splitter dans le calcul méridien, avec un
-avertissement. Son effet n'y serait pas représenté de toute façon.
+**Côté tbf :**
+- passer le nombre de splitters dans `splitter_count` et activer `slip` sur la roue ;
+- ne pas passer le splitter comme une rangée à part.
