@@ -2,6 +2,7 @@
 #include <meridionalapi.h>
 #include "rotor37_case.h"
 #include "propeller_case.h"
+#include "centrifugal_case.h"
 
 #include <algorithm>
 #include <array>
@@ -490,6 +491,80 @@ TEST_CASE("meridionalapi.radial_diffuser")
         if (!compressible)
             for (size_t i = 0; i < ni; i++)
                 REQUIRE(g(i, nj / 2).Vm == doctest::Approx(50. * 0.1 / g(i, nj / 2).y).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("meridionalapi.centrifugal_stations")
+{
+    // Turbo Blade Forge's centrifugal impeller and its vaneless diffuser: the walls
+    // turn from axial to radial, z constant along the radial part. The trailing edge
+    // trace is axial, at R2, z decreasing from the hub to the shroud; the inlet and the
+    // outlet are between the walls' ends.
+    using yams::tests::centrifugal_r2;
+    using yams::tests::centrifugal_r3;
+    const auto pb = yams::tests::centrifugal_problem();
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    const auto [i_le, i_te] = rows[0];
+    for (size_t j = 0; j < nj; j++)
+    {
+        const double t = double(j) / (nj - 1);
+        REQUIRE(g(0, j).x == doctest::Approx(-0.0165));
+        REQUIRE(g(i_le, j).x == doctest::Approx(0.).scale(1.));
+        REQUIRE(g(i_le, j).y == doctest::Approx(0.012 + t * 0.021));
+        REQUIRE(g(i_te, j).y == doctest::Approx(centrifugal_r2));
+        REQUIRE(g(i_te, j).x == doctest::Approx(0.035 - t * 0.005));
+        REQUIRE(g(ni - 1, j).y == doctest::Approx(centrifugal_r3));
+        // in the diffuser, axial stations at radii going up
+        for (size_t i = i_te + 1; i < ni; i++)
+        {
+            REQUIRE(g(i, j).x == doctest::Approx(0.035 - t * 0.005));
+            REQUIRE(g(i, j).y > g(i - 1, j).y);
+        }
+    }
+    // the stations between the blade's edges leave the hub and the shroud evenly
+    // spread along them: each one's feet further along both walls
+    for (size_t i = 1; i < ni; i++)
+    {
+        const auto step = [&](size_t j) { return std::hypot(g(i, j).x - g(i - 1, j).x, g(i, j).y - g(i - 1, j).y); };
+        REQUIRE(step(0) > 0.);
+        REQUIRE(step(nj - 1) > 0.);
+    }
+
+    // The trace given from the shroud to the hub, or leaning and going beyond the
+    // walls: the station's part between them.
+    {
+        auto pb2 = pb;
+        pb2.rows[0].te_trace = yams::api::Curve2d{{{0.030, centrifugal_r2}, {0.035, centrifugal_r2}}, {0., 0., 1., 1.}, 1};
+        const auto sc2 = yams::api::make_case(pb2);
+        const auto &g2 = *sc2.gi->g;
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                REQUIRE(g2(i, j).x == doctest::Approx(g(i, j).x));
+                REQUIRE(g2(i, j).y == doctest::Approx(g(i, j).y));
+            }
+        pb2.rows[0].te_trace = yams::api::Curve2d{{{0.036, 0.049}, {0.029, 0.052}}, {0., 0., 1., 1.}, 1};
+        std::vector<yams::api::RowStations> rows2;
+        const auto sc3 = yams::api::make_case(pb2, &rows2);
+        const auto &g3 = *sc3.gi->g;
+        const size_t i3 = rows2[0].i_te;
+        // on the trace: r = 0.049 + 3 / 7 (0.036 - z)
+        for (size_t j = 0; j < nj; j++)
+            REQUIRE(g3(i3, j).y == doctest::Approx(0.049 + 3. / 7. * (0.036 - g3(i3, j).x)));
+        REQUIRE(g3(i3, 0).x == doctest::Approx(0.035));
+        REQUIRE(g3(i3, nj - 1).x == doctest::Approx(0.030));
+    }
+
+    // The trailing edge at the outlet's z, without its trace: the hub is at that z
+    // all along its radial part, a station of constant z is not one there.
+    {
+        auto bad = pb;
+        bad.rows[0].te_trace.reset();
+        bad.rows[0].z_te = 0.035;
+        REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
     }
 }
 
