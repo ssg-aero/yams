@@ -568,6 +568,86 @@ TEST_CASE("meridionalapi.centrifugal_stations")
     }
 }
 
+TEST_CASE("meridionalapi.centrifugal")
+{
+    // The centrifugal impeller and its vaneless diffuser solved: the radial
+    // equilibrium along stations axial in the radial part (gamma = -90 deg), slanted
+    // in the bend.
+    using yams::tests::centrifugal_r2;
+    constexpr double deg = std::numbers::pi / 180.;
+
+    // The flow conserved along each stream line where no blade works on it: total
+    // temperature, pressure, angular momentum (between stations i1 and i2)
+    auto conserved = [](const yams::MeridionalGrid<double> &g, size_t i1, size_t i2)
+    {
+        for (size_t i = i1 + 1; i <= i2; i++)
+            for (size_t j = 0; j < g.nCols(); j++)
+            {
+                REQUIRE(g(i, j).Tt == doctest::Approx(g(i1, j).Tt).epsilon(1e-9));
+                REQUIRE(g(i, j).Pt == doctest::Approx(g(i1, j).Pt).epsilon(1e-6));
+                REQUIRE(g(i, j).y * g(i, j).Vu == doctest::Approx(g(i1, j).y * g(i1, j).Vu).epsilon(1e-6));
+            }
+    };
+
+    // The channel without the blades: the bend from axial to radial turns the flow
+    // about the shroud (its centre of curvature on the shroud's side), faster along
+    // the shroud than along the hub; in the radial diffuser, with no curvature, the
+    // same along both.
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows.clear();
+        pb.inlet.Vu = [](double) { return 20.; };
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        conserved(g, 0, ni - 1);
+        for (size_t i = 0; i < ni; i++)
+        {
+            CAPTURE(i);
+            // in the bend: the stations whose foot on the hub is at r = 0.015 to 0.035
+            if (g(i, 0).y > 0.015 && g(i, 0).y < 0.035)
+                REQUIRE(g(i, nj - 1).Vm > 1.4 * g(i, 0).Vm);
+            // in the diffuser, from 0.055
+            if (g(i, 0).y > 0.055)
+                REQUIRE(g(i, nj - 1).Vm == doctest::Approx(g(i, 0).Vm).epsilon(0.01));
+        }
+    }
+
+    // The impeller: at its design speed, incompressible; at half its speed,
+    // compressible. The flow leaves the blades at their metal angle with the work of
+    // Euler (rothalpy conserved), conserved through the diffuser.
+    for (auto [rpm, vm, compressible] : {std::tuple{80000., 85., false}, std::tuple{40000., 45., true}})
+    {
+        CAPTURE(rpm);
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = rpm;
+        pb.inlet.vm_mean = vm;
+        pb.options.compressible = compressible;
+        const auto res = yams::api::solve(pb);
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        const double omega = rpm * std::numbers::pi / 30.;
+        for (size_t j = 0; j < nj; j++)
+        {
+            const auto &in = g(i_le - 1, j), &out = g(i_te, j);
+            REQUIRE(out.y == doctest::Approx(centrifugal_r2));
+            REQUIRE(out.bet == doctest::Approx(-30. * deg).epsilon(1e-6));
+            REQUIRE(out.I == doctest::Approx(in.I).epsilon(1e-12));
+            // Euler's work: H2 - H1 = omega (r2 Vu2 - r1 Vu1), backswept: Vu2 < U2
+            REQUIRE(out.H - in.H == doctest::Approx(omega * (out.y * out.Vu - in.y * in.Vu)).epsilon(1e-9));
+            REQUIRE(out.Vu > 0.);
+            REQUIRE(out.Vu < omega * out.y);
+        }
+        conserved(g, i_te, ni - 1);
+    }
+}
+
 TEST_CASE("meridionalapi.station_spacing")
 {
     // 21 stations on a channel of length 1 and span 0.5: 0.05 / 0.5
