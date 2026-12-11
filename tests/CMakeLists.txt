@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.17.0)
 project(yams_tests LANGUAGES CXX)
 
 find_package(doctest REQUIRED)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MsvcImportedOptions.cmake)
 
 option(YAMS_TESTS_PLOT "Open the interactive VTK plots of the C++ tests (blocks until each window is closed)" OFF)
 

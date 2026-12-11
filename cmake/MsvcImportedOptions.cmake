@@ -1,19 +1,16 @@
-# A VTK built with MSVC (conda-forge win-64) exports MSVC options on some of
-# its imported targets with no compiler condition (VTK's third parties test the
-# compiler when VTK is built, not when it is used): -utf-8 on VTK::fmt, and
-# /permissive- since VTK 9.7. A compiler with a GNU command line on Windows
-# (conda-forge clang++) then gets them on every file linking VTK: it reads
-# -utf-8 as `-u tf-8` and /permissive- as a missing input file.
+# The conda-forge win-64 packages are built with MSVC, and some export MSVC
+# options on their imported targets with no compiler condition (tested when the
+# package is built, not when it is used): -utf-8 on VTK::fmt, and /permissive-
+# on another. A compiler with a GNU command line on Windows (conda-forge
+# clang++) then gets them on every file linking them: it reads -utf-8 as
+# `-u tf-8` and /permissive- as a missing input file.
 #
 # For such a compiler, drop the options written the MSVC way (/option, and
-# -utf-8) from the interface of VTK's imported targets. MSVC (cl) and clang-cl
-# keep them. Included right after find_package(VTK).
+# -utf-8) from the interface of the imported targets of this directory, and say
+# which. MSVC (cl) and clang-cl keep them. Included after the find_package calls.
 if(WIN32 AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
     get_directory_property(_yams_imported IMPORTED_TARGETS)
     foreach(_yams_target IN LISTS _yams_imported)
-        if(NOT _yams_target MATCHES "^VTK::")
-            continue()
-        endif()
         get_target_property(_yams_options ${_yams_target} INTERFACE_COMPILE_OPTIONS)
         if(NOT _yams_options)
             continue()
