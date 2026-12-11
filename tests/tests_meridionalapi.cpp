@@ -903,12 +903,11 @@ TEST_CASE("meridionalapi.propeller_stations")
         auto pb = yams::tests::propeller_problem_yams_sign();
         pb.options.n_stations = size_t(n);
         pb.options.max_geom = 8000;
-        // at 51 stations and more, the meridional gradient makes the propeller
-        // diverge from its leading edge's close stations (open,
-        // doc/design/meridional-gradient.md, 6): without it there
-        if (n == 61)
-            pb.options.meridional_gradient = false;
+        // (an axial channel: Auto takes no meridional gradient's terms; forced on,
+        // they make the propeller diverge from its leading edge's close stations at
+        // 51 stations and more, doc/design/meridional-gradient.md, 6)
         const auto res = yams::api::solve(pb);
+        CHECK_FALSE(res.solver_case.use_meridional_grad);
         CAPTURE(res.divergence);
         REQUIRE(res.status == yams::api::Status::Converged);
         CHECK(res.iterations < size_t(max_it));
@@ -1644,7 +1643,9 @@ TEST_CASE("meridionalapi.radial_diffuser_oblique_stations")
 
         // without the meridional gradient: the API's results before it, warned
         // under 0.9
-        pb.options.meridional_gradient = false;
+        // (Auto takes them where the stations are oblique)
+        CHECK(res.solver_case.use_meridional_grad == (shift > 0.));
+        pb.options.meridional_gradient = yams::api::MeridionalGradient::Off;
         const auto off = yams::api::solve(pb);
         REQUIRE(off.status == yams::api::Status::Converged);
         const auto [err0, c0] = oblique_diffuser_error(off);

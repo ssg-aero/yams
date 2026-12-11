@@ -3,7 +3,9 @@
 Branche `fix/meridional-gradient`, empilée sur `fix/relaxation-stations`.
 
 Ce correctif répare le chemin `SolverCase::use_meridional_grad` et l'active dans l'API
-(`Options::meridional_gradient`, vrai par défaut). Avant lui, l'API faisait comme si
+(`Options::meridional_gradient`, `Auto` par défaut, décision de Sébastien : les termes
+sont pris si une station de la grille initiale est traversée sous
+`warn_crossing_cos` = 0,9, § 3.3). Avant lui, l'API faisait comme si
 les stations étaient normales aux lignes de courant. Elle se trompait donc dans les
 parties radiales dès que les stations étaient obliques (doc/design/radial-channel.md,
 § 1).
@@ -156,9 +158,18 @@ directement (Python, `SolverCase`) ne change pas.
 
 ### 3.3 API
 
-- `Options::meridional_gradient{true}`.
-- Option désactivée, l'API donne les résultats d'avant, bit à bit : vérifié sur
-  Rotor 37 et sur le rotor à bords inclinés (grilles et solutions, `%a`).
+- `Options::meridional_gradient` : `MeridionalGradient {Auto, On, Off}`, en fin de
+  struct, `Auto` par défaut.
+  - `Auto` : les termes sont pris si un point de la grille initiale a
+    cos(φ + γ) < `warn_crossing_cos` (0,9), sinon non. Un canal axial garde ainsi ses
+    résultats, et un canal radial ou des bords obliques sont corrigés.
+  - `On` / `Off` forcent le choix. `Result::solver_case.use_meridional_grad` dit
+    lequel a été pris.
+- Termes inactifs (`Off`, ou `Auto` sur un canal axial), l'API donne les résultats
+  d'avant, bit à bit. Vérifié en `Auto` contre `fix/relaxation-stations` (2231fe1),
+  grilles et solutions en `%a`, aucun n'y active les termes : Rotor 37, le rotor
+  d'anneau, le rotor à bords tracés, l'hélice à 17, 31, 51 et 61 stations (les
+  mêmes 504, 1365, 4050 et 5755 itérations).
 
 ## 4. Résultats
 
@@ -221,7 +232,7 @@ du bord d'attaque.
 Le test `rotor37` voit le zigzag de la double différentiation divisé par 2 au lieu de
 3 : le gradient méridien amortit surtout ses ondes à elle.
 
-### 4.3 Centrifuge (`centrifugal_problem`)
+### 4.3 Centrifuge (`centrifugal_problem`, sans glissement, termes forcés)
 
 | | Sans les termes | Avec |
 |---|---|---|
@@ -253,6 +264,37 @@ Canal seul (sans aubes, Vu = 20 m/s) :
   les méthodes**, au lieu de 1 %. Le zigzag de la double différentiation entre dans
   les aires des tubes de courant : 1,3 % au moyeu à 41 stations, 0,3 % à 81.
 
+### 4.5 Défaut `Auto` : avant / après
+
+Avant : `fix/relaxation-stations` (2231fe1, sans les termes). Après : `Auto`.
+
+Diffuseur radial à stations obliques (`oblique_diffuser`), erreur max. de ρ·Vm·r :
+
+| Décalage des pieds, cos(φ + γ) min. | Stations | Avant | Après | Itérations avant / après |
+|---|---|---|---|---|
+| 0,1 ; 0,894 | 21 | 4,85 % | 0,041 % | 23 / 19 |
+| 0,1 ; 0,894 | 41 | 4,85 % | 0,019 % | 75 / 52 |
+| 0,2 ; 0,707 | 21 | 9,37 % | 0,098 % | 43 / 32 |
+| 0,2 ; 0,707 | 41 | 9,37 % | 0,057 % | 156 / 88 |
+
+L'avertissement « stations obliques » disparaît (cos au-dessus de 0,5).
+
+Centrifuge de tbf avec Wiesner (`centrifugal_problem`, moyennes sur les lignes de
+courant ; avant, chaque cas avertissait de stations obliques, plus après) :
+
+| Cas | Itérations | Pt2/Pt1 | Tt2/Tt1 | Vm sortie (mi-hauteur) |
+|---|---|---|---|---|
+| Prolongé jusqu'à R3 | 137 / 137 | 3,51656 / 3,51648 | 1,43237 / 1,43236 | 50,88 / 51,24 m/s |
+| Non prolongé (BF = sortie) ¹ | 457 / 456 | 3,51580 / 3,51580 | 1,43228 / 1,43228 | 88,97 / 88,88 m/s |
+| Non prolongé, `ArcLength` ¹ | 255 / 262 | 3,51622 / 3,51624 | 1,43233 / 1,43233 | 89,03 / 88,98 m/s |
+
+¹ Ces deux lignes demandent les commits A et C de `feat/radial-channel` (BF sur la
+sortie, `Options::station_spacing`) : mesurées sur la pile avec 28ba4ad. Les autres
+le sont sur 2231fe1, et y sont les mêmes que sur cette pile.
+
+Sur le centrifuge, les grandeurs globales bougent de moins de 1e-4. Le changement est
+local : Vm dans le coude (§ 4.3) et en sortie du diffuseur lisse (+0,7 %).
+
 ## 5. Seuils sur cos(φ + γ)
 
 Avec les termes, l'erreur reste petite tant que le calcul converge. Ce qui limite
@@ -267,10 +309,17 @@ désormais les stations obliques, c'est la convergence.
 
 Les seuils deviennent :
 
-- **Avertissement : `warn_crossing_cos` passe de 0,9 à 0,5.** Il prévient que les
-  itérations ralentissent et que la convergence se perd vers 0,37. Option désactivée,
-  l'avertissement reste à 0,9 (`warn_crossing_cos_without_gradient`), avec l'ancien
-  message sur l'erreur de 5 %.
+- **Avertissement, selon que les termes sont pris :**
+  - avec les termes, sous `warn_crossing_cos_with_gradient` = 0,5 sur la grille
+    de la solution : les itérations ralentissent et la convergence se perd vers
+    0,37. L'erreur sur Vm, elle, reste petite : l'ancien message ne vaut plus ;
+  - sans les termes, sous `warn_crossing_cos` = 0,9, avec l'ancien message (Vm r à
+    environ 5 % près à 0,9, `meridional_gradient: On` comme remède). En `Auto`,
+    cela n'arrive que si la grille passe sous 0,9 pendant le calcul alors que la
+    grille initiale n'y était pas.
+  - `warn_crossing_cos` sert donc deux fois : seuil d'`Auto` et avertissement sans
+    les termes. Un même seuil est cohérent : là où l'erreur sans les termes mérite un
+    avertissement, `Auto` les prend.
 - **Refus : `min_crossing_cos` reste à 0,3.**
   - Entre 0,3 et 0,37, un cas peut ne pas converger, mais le statut le dit : ce n'est
     pas un résultat faux en silence.
@@ -301,7 +350,13 @@ Option désactivée, elle converge à 61 stations en 5755 itérations.
   stabilise le cas à 51 stations qu'en le multipliant par 8. À 61 stations, le cas
   diverge toujours.
 
-Le test `propeller_stations` à 61 stations tourne donc sans les termes. La suite est à
-décider : un stencil de dérivation plus large que l'espacement des stations dans les
-rangées serrées, F4 implicite dans l'intégration le long de la station, ou les termes
-désactivés par défaut tant que ce cas n'est pas réglé.
+**Avec `Auto`, ce cas ne prend pas les termes** (canal axial, grille initiale au-dessus
+de 0,9) : `propeller_stations` converge à 17, 31 et 61 stations comme sans eux, et le
+vérifie (`use_meridional_grad` faux). La divergence n'apparaît qu'en forçant `On`.
+
+**Point ouvert, pour une PR de suite** (non corrigé ici) : un cas radial ou à bords
+obliques, donc en `Auto` avec les termes, dont une rangée a des stations aussi
+serrées divergerait de même. Pistes : un stencil de dérivation plus large que
+l'espacement des stations dans les rangées serrées, F4 implicite dans l'intégration
+le long de la station, ou un facteur de relaxation qui tienne compte de F4 sans le
+facteur 8 empirique.

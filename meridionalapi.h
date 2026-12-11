@@ -132,9 +132,17 @@ namespace yams::api
     /// blade-to-blade solver.
     using Gas = PerfectGas<double>;
 
-    /// Without Options::meridional_gradient, the warning on oblique stations comes
-    /// under this cos(phi + gamma): Vm r about 5 % off there on a radial diffuser.
-    inline constexpr double warn_crossing_cos_without_gradient = 0.9;
+    /// The radial equilibrium's terms in the meridional gradient of Vm along oblique
+    /// stations (Options::meridional_gradient).
+    enum class MeridionalGradient
+    {
+        /// On when the initial grid has a station crossed under
+        /// Options::warn_crossing_cos (0.9): a radial or bent channel, oblique
+        /// edges; off otherwise, an axial channel's results unchanged
+        Auto,
+        On,   ///< always
+        Off,  ///< never: the stations taken as normal to the stream lines
+    };
 
     struct Options
     {
@@ -182,23 +190,30 @@ namespace yams::api
         /// longer converges in 2000 iterations at 0.37 at 61 stations, with or
         /// without meridional_gradient.
         double min_crossing_cos{0.3};
-        /// Below this cos(phi + gamma) on the solution's grid, a warning
-        /// (Result::warnings): the iterations slow down (a radial diffuser at 0.45
-        /// takes 512 iterations at 61 stations against 52 at 0.89) and stop
-        /// converging towards 0.37; the flow stays right where the run converges
-        /// (Vm r within 0.2 % on that diffuser at 0.45). Without
-        /// meridional_gradient, the warning comes under
-        /// warn_crossing_cos_without_gradient.
-        double warn_crossing_cos{0.5};
+        /// Under this cos(phi + gamma) on the initial grid, MeridionalGradient::Auto
+        /// takes the meridional gradient's terms. Without them, a warning under it
+        /// on the solution's grid (Result::warnings): Vm r about 5 % off there on a
+        /// radial diffuser.
+        double warn_crossing_cos{0.9};
         /// The radial equilibrium's terms in the meridional gradient of Vm along
         /// oblique stations (SolverCase::use_meridional_grad,
-        /// compute_meridional_gradients; doc/design/meridional-gradient.md). Off,
-        /// the stations are taken as normal to the stream lines, the results of the
-        /// API before these terms: negligible in an axial channel, Vm changing little
-        /// along the stream lines, wrong where Vm falls as 1 / r: on a radial
-        /// diffuser, Vm r off by 4.9 % at cos(phi + gamma) = 0.894 and by 9.4 % at
-        /// 0.707 (0.04 % and 0.10 % with them, at 21 stations).
-        bool meridional_gradient{true};
+        /// compute_meridional_gradients; doc/design/meridional-gradient.md). Without
+        /// them the stations are taken as normal to the stream lines: negligible in
+        /// an axial channel, Vm changing little along the stream lines, wrong where
+        /// Vm falls as 1 / r: on a radial diffuser, Vm r off by 4.9 % at
+        /// cos(phi + gamma) = 0.894 and by 9.4 % at 0.707 (0.04 % and 0.10 % with
+        /// them, at 21 stations). Auto by default: on only for a channel whose
+        /// initial grid is crossed under warn_crossing_cos, an axial channel's
+        /// results the same as without them, bit for bit. Result::solver_case
+        /// .use_meridional_grad says which.
+        MeridionalGradient meridional_gradient{MeridionalGradient::Auto};
+        /// With the meridional gradient's terms, a warning under this
+        /// cos(phi + gamma) on the solution's grid (Result::warnings): the
+        /// iterations slow down (a radial diffuser at 0.45 takes 512 iterations at
+        /// 61 stations against 52 at 0.89) and stop converging towards 0.37, the
+        /// flow staying right where the run converges (Vm r within 0.2 % on that
+        /// diffuser at 0.45).
+        double warn_crossing_cos_with_gradient{0.5};
     };
 
     using yams::default_relax_constant;
@@ -241,9 +256,11 @@ namespace yams::api
      * areas, and the blade force's meridional component (Options::
      * meridional_gradient, doc/design/meridional-gradient.md): on a radial diffuser,
      * Vm r within 0.1 % along stations at cos(phi + gamma) = 0.707, the error going
-     * as the stations' spacing. The iterations slow down on very oblique stations;
-     * solve warns under Options::warn_crossing_cos (Result::warnings), make_case
-     * refuses under Options::min_crossing_cos.
+     * as the stations' spacing. They are taken by default (MeridionalGradient::Auto)
+     * when the initial grid has a station crossed under Options::warn_crossing_cos,
+     * not in an axial channel. The iterations slow down on very oblique stations:
+     * solve warns under Options::warn_crossing_cos_with_gradient (Result::warnings),
+     * make_case refuses under Options::min_crossing_cos.
      */
     struct Problem
     {
@@ -337,8 +354,9 @@ namespace yams::api
         SolverCase<double> solver_case;     ///< solved case: solver_case.gi->g(i, j), i station, j stream line
         /// What makes a result less accurate without making it wrong, one sentence
         /// each, to show as they are; empty for none. The status does not change.
-        /// - stations crossed under Options::warn_crossing_cos (how many points, the
-        ///   least value and where);
+        /// - stations crossed under Options::warn_crossing_cos without the meridional
+        ///   gradient's terms (Vm off), under warn_crossing_cos_with_gradient with
+        ///   them (slow iterations): how many points, the least value and where;
         /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
         ///   wiesner_ratio_warning.
         std::vector<std::string> warnings;
@@ -1091,7 +1109,15 @@ namespace yams::api
         sc.gi->curvature = opt.curvature;
         sc.gi->curvature_blend = opt.curvature_blend;
         sc.gi->min_crossing_cos = opt.min_crossing_cos;
-        sc.use_meridional_grad = opt.meridional_gradient;
+        // the meridional gradient's terms: Auto, on when a station of the initial
+        // grid is crossed under warn_crossing_cos
+        {
+            double c_min = 1.;
+            for (const auto &gp : *sc.gi->g)
+                c_min = std::min(c_min, gp.cgp);
+            sc.use_meridional_grad = opt.meridional_gradient == MeridionalGradient::On ||
+                                     (opt.meridional_gradient == MeridionalGradient::Auto && c_min < opt.warn_crossing_cos);
+        }
         // the density follows the flow from the first iteration: held until the
         // stream lines settle (the solver's default), a run that stalls before
         // that never converges (a flow near choke downstream of a rotor)
@@ -1160,8 +1186,8 @@ namespace yams::api
         // warnings: oblique stations, Wiesner's slip near its limit
         {
             size_t n_oblique = 0, i_min = 0, j_min = 0;
-            const bool grad = pb.options.meridional_gradient;
-            const double warn_cos = grad ? pb.options.warn_crossing_cos : warn_crossing_cos_without_gradient;
+            const bool grad = sc.use_meridional_grad;
+            const double warn_cos = grad ? pb.options.warn_crossing_cos_with_gradient : pb.options.warn_crossing_cos;
             for (size_t i = 0; i < g.nRows(); i++)
                 for (size_t j = 0; j < g.nCols(); j++)
                 {
@@ -1176,7 +1202,7 @@ namespace yams::api
                     "stream line {}: {}",
                     n_oblique, warn_cos, g(i_min, j_min).cgp, i_min, j_min,
                     grad ? "the iterations slow down along very oblique stations and stop converging towards 0.37"
-                         : "without the meridional gradient's terms (Options::meridional_gradient), Vm r is about 5 % off "
+                         : "without the meridional gradient's terms (Options::meridional_gradient: On), Vm r is about 5 % off "
                            "at 0.9 on a radial diffuser"));
             const size_t nj = g.nCols();
             auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };

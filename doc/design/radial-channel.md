@@ -66,10 +66,13 @@ ne fait intervenir z en propre.
   divergence à 45°) : ce chemin expérimental était cassé, et ce défaut est antérieur à
   la branche.
 - **Réparé depuis, dans `fix/meridional-gradient`** (doc/design/meridional-gradient.md).
-  - L'API active les termes (`Options::meridional_gradient`).
+  - L'API prend les termes par défaut quand la grille initiale a une station
+    traversée sous cos 0,9 (`Options::meridional_gradient`, `Auto`) : un canal axial
+    garde ses résultats au bit près.
   - L'erreur tombe à 4e-4 et 1e-3 à 21 stations, et décroît comme l'espacement des
     stations.
-  - L'avertissement passe à cos 0,5 (0,9 si l'option est désactivée).
+  - Avec les termes, l'avertissement passe à cos 0,5 (itérations lentes) ; sans eux,
+    il reste à 0,9.
   - Le refus reste à 0,3.
 
 **Conclusion : le travail est dans l'API (`make_case`) et dans l'aube-à-aube. Le cœur
