@@ -642,10 +642,19 @@ namespace yams
         auto nj = g.nCols();
         std::vector<T> q(nj);
         auto l_tot = g(i, nj - 1).l;
+        // The station's mass flow must be positive and finite to scale it: it is
+        // not when the flow has become unphysical (a static temperature or a
+        // density gone to zero or below, far too much work from a blade row).
+        // Said here, rather than by the curve's construction refusing its values.
+        const T q_station = g(i, nj - 1).q;
+        if (!(std::isfinite(q_station) && q_station > T{}))
+            throw SolverDivergence("the mass flow is not finite or not positive on station " + std::to_string(i));
         for (auto j = 0; j < nj; j++)
         {
             // Use last cumulative mass flow rather than specified to perfectly match and then solve better
-            q[j] = g(i, j).q * g(0, nj - 1).q / g(i, nj - 1).q; 
+            q[j] = g(i, j).q * g(0, nj - 1).q / q_station;
+            if (!std::isfinite(q[j]))
+                throw SolverDivergence("the mass flow is not finite on station " + std::to_string(i));
         }
 
         auto [f_X, u] = compute_span_curve(g,i);

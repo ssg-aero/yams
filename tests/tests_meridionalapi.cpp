@@ -1,6 +1,7 @@
 #include "yams_doctest.h"
 #include <meridionalapi.h>
 #include "rotor37_case.h"
+#include "propeller_case.h"
 
 #include <algorithm>
 #include <array>
@@ -363,6 +364,68 @@ TEST_CASE("meridionalapi.diverged")
     auto pb2 = annulus_rotor();
     pb2.options.n_stations = 21;
     REQUIRE(yams::api::solve(pb2).status == yams::api::Status::Converged);
+}
+
+TEST_CASE("meridionalapi.diverged_mass_flow")
+{
+    // Turbo Blade Forge's propeller, its metal angles in Turbo Blade Forge's sign,
+    // opposite to yams' (propeller_case.h): the row must turn the flow from -79 deg
+    // to +83 deg at the tip, an unphysical input. The static temperature goes to
+    // zero and a station's mass flow is no longer finite (after some thousands of
+    // iterations), or the stream lines cross first: which one depends on the
+    // rounding (compiler, optimizations). Either way the run ends as diverged, with
+    // the reason, rather than by the exception of an interpolation of these values
+    // ("singular collocation system"). The test balance_massflow_not_finite below
+    // is the one that covers the mass flow path itself.
+    for (size_t n_stations : {31, 15})
+    {
+        CAPTURE(n_stations);
+        auto pb = yams::tests::propeller_problem();
+        pb.options.n_stations = n_stations;
+        yams::api::Result res;
+        REQUIRE_NOTHROW(res = yams::api::solve(pb));
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Diverged);
+        REQUIRE((res.divergence.find("mass flow") != std::string::npos ||
+                 res.divergence.find("cross") != std::string::npos));
+        REQUIRE(res.iterations > 0);
+        REQUIRE(res.iterations < pb.options.max_geom);
+        // the grid of the last complete iteration: positions finite, in order
+        const auto &g = *res.solver_case.gi->g;
+        for (size_t i = 0; i < g.nRows(); i++)
+            for (size_t j = 1; j < g.nCols(); j++)
+            {
+                REQUIRE(std::isfinite(g(i, j).x));
+                REQUIRE(g(i, j).y > g(i, j - 1).y);
+            }
+    }
+}
+
+TEST_CASE("meridionalapi.balance_massflow_not_finite")
+{
+    // A station whose mass flow is not finite, or not positive, cannot be
+    // balanced: a divergence (the run ends on it), not the interpolation's error.
+    auto sc = yams::api::make_case(annulus_rotor());
+    auto &g = *sc.gi->g;
+    const size_t nj = g.nCols();
+    auto set_q = [&](double scale)
+    {
+        for (size_t i = 0; i < g.nRows(); i++)
+            for (size_t j = 0; j < nj; j++)
+                g(i, j).q = double(j) / (nj - 1);
+        for (size_t j = 0; j < nj; j++)
+            g(3, j).q *= scale;
+    };
+    for (double scale : {std::numeric_limits<double>::quiet_NaN(), 0., -1., std::numeric_limits<double>::infinity()})
+    {
+        CAPTURE(scale);
+        set_q(scale);
+        REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
+    }
+    // one inner value not finite
+    set_q(1.);
+    g(3, nj / 2).q = std::numeric_limits<double>::quiet_NaN();
+    REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
 }
 
 TEST_CASE("meridionalapi.local_relaxation")
