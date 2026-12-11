@@ -1818,3 +1818,41 @@ TEST_CASE("meridionalapi.station_spacing_modes")
     pr.options.station_spacing = yams::api::StationSpacing::Z;
     CHECK_THROWS_AS(yams::api::make_case(pr), std::invalid_argument);
 }
+
+TEST_CASE("meridionalapi.wiesner_centrifugal_only")
+{
+    // The radius ratio of Wiesner's model: under 1 on the centrifugal impeller, 1
+    // on an axial rotor of a cylindrical channel
+    const auto pc = yams::tests::centrifugal_problem();
+    const double ratio = yams::api::row_radius_ratio(pc, 0);
+    CHECK(ratio > 0.3);
+    CHECK(ratio < 0.7);
+    auto pa = annulus_rotor();
+    CHECK(yams::api::row_radius_ratio(pa, 0) == doctest::Approx(1.));
+    CHECK_THROWS_AS(yams::api::row_radius_ratio(pa, 1), std::invalid_argument);
+
+    // Wiesner on the axial rotor: refused, unless only where centrifugal, the row
+    // then with no slip (the same run as without), warned
+    const auto none = yams::api::solve(pa);
+    REQUIRE(none.status == yams::api::Status::Converged);
+    pa.rows[0].slip = yams::api::Slip{};
+    CHECK_THROWS_AS(yams::api::make_case(pa), std::invalid_argument);
+    pa.rows[0].slip->centrifugal_only = true;
+    const auto res = yams::api::solve(pa);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.iterations == none.iterations);
+    const auto &g = *res.solver_case.gi->g, &gn = *none.solver_case.gi->g;
+    for (size_t j = 0; j < g.nCols(); j++)
+        CHECK(g(g.nRows() - 1, j).Vu == gn(gn.nRows() - 1, j).Vu);
+    REQUIRE(res.warnings.size() == 1u);
+    CHECK(res.warnings[0].find("blade row R1: not centrifugal") != std::string::npos);
+
+    // on the centrifugal impeller, centrifugal_only changes nothing
+    auto p1 = yams::tests::centrifugal_problem(), p2 = p1;
+    p1.rows[0].slip = yams::api::Slip{};
+    p2.rows[0].slip = yams::api::Slip{.centrifugal_only = true};
+    const auto r1 = yams::api::solve(p1), r2 = yams::api::solve(p2);
+    CHECK(r1.iterations == r2.iterations);
+    const auto &g1 = *r1.solver_case.gi->g, &g2 = *r2.solver_case.gi->g;
+    CHECK(g1(r1.rows[0].i_te, 5).Vu == g2(r2.rows[0].i_te, 5).Vu);
+}

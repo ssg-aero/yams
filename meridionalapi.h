@@ -50,6 +50,11 @@ namespace yams::api
         /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
         /// Wiesner's model (wiesner_slip), for centrifugal impellers only
         std::function<double(double)> factor;
+        /// Wiesner's model on a row that is not centrifugal (r1 >= r2, an axial
+        /// rotor, row_radius_ratio): false, make_case refuses it; true, the row has
+        /// no slip, and solve warns (Result::warnings). For a caller passing the
+        /// same slip to all its rows.
+        bool centrifugal_only{false};
     };
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
@@ -356,7 +361,9 @@ namespace yams::api
         /// - stations crossed under Options::warn_crossing_cos (how many points, the
         ///   least value and where);
         /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
-        ///   wiesner_ratio_warning.
+        ///   wiesner_ratio_warning;
+        /// - Wiesner's slip with Slip::centrifugal_only on a row that is not
+        ///   centrifugal: no slip there.
         std::vector<std::string> warnings;
     };
 
@@ -1154,12 +1161,16 @@ namespace yams::api
                     { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
                     const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
                     const double z = double(row.blade_count + row.splitter_count);
-                    if (!(r1 > 0. && r1 < r2))
+                    const bool centrifugal = r1 > 0. && r1 < r2;
+                    if (!centrifugal && !row.slip->centrifugal_only)
                         throw std::invalid_argument("yams: blade row " + row.name +
                                                     " is not centrifugal (r1 = " + std::to_string(r1) + ", r2 = " + std::to_string(r2) +
-                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor instead");
-                    b.slip = [k = row.metal_angle, z, r1, r2](double l)
-                    { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
+                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor "
+                                                    "instead, or Slip::centrifugal_only for no slip there");
+                    // not centrifugal with centrifugal_only: no slip (solve warns)
+                    if (centrifugal)
+                        b.slip = [k = row.metal_angle, z, r1, r2](double l)
+                        { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
                 }
             }
             blades.push_back(b);
@@ -1264,6 +1275,25 @@ namespace yams::api
         return spacing;
     }
 
+    /// The radius ratio r1 / r2 of blade row `row` that Wiesner's slip takes: the
+    /// root mean squares of its leading and trailing edges' radii at the walls, on
+    /// the stations make_case builds (under 1: a centrifugal row).
+    /// @throw std::invalid_argument for a row out of range, or as make_case
+    inline double row_radius_ratio(const Problem &pb, size_t row)
+    {
+        if (row >= pb.rows.size())
+            throw std::invalid_argument("yams: row_radius_ratio: no blade row " + std::to_string(row));
+        auto p = pb;
+        for (auto &r : p.rows)
+            r.slip.reset();
+        std::vector<RowStations> rows;
+        const auto sc = make_case(p, &rows);
+        const auto &g = *sc.gi->g;
+        const size_t nj = g.nCols();
+        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        return rms(rows[row].i_le) / rms(rows[row].i_te);
+    }
+
     /**
      * @brief Solve a problem.
      *
@@ -1322,7 +1352,11 @@ namespace yams::api
                 if (pb.rows[r].slip && !pb.rows[r].slip->factor)
                 {
                     const double ratio = rms(res.rows[r].i_le) / rms(res.rows[r].i_te);
-                    if (ratio > wiesner_ratio_warning)
+                    if (!(ratio < 1.))
+                        res.warnings.push_back(std::format(
+                            "blade row {}: not centrifugal (r1 / r2 = {:.3f}): no slip there (Slip::centrifugal_only)",
+                            pb.rows[r].name, ratio));
+                    else if (ratio > wiesner_ratio_warning)
                         res.warnings.push_back(std::format(
                             "blade row {}: Wiesner's slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
                             "(sigma falls to 0 as r1 / r2 goes to 1): give the slip factor",
