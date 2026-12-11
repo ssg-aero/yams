@@ -1650,24 +1650,61 @@ TEST_CASE("meridionalapi.wiesner_by_hand")
 TEST_CASE("meridionalapi.wiesner_warning")
 {
     // A rotor in a channel that rises a little: r1 / r2 = 0.98, Wiesner's slip
-    // outside the impellers it was fitted on, warned
+    // outside the impellers it was fitted on, warned. Run to convergence: the
+    // slip's angle depends on the trailing edge's Vm, which diverged before it
+    // was held for each iteration (SolverCase::slip_vm).
     auto pb = annulus_rotor();
     pb.hub = straight(0., 0.5, 1., 0.6);
     pb.shroud = straight(0., 1.0, 1., 1.1);
     pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
     pb.rows[0].slip = yams::api::Slip{};
-    pb.options.max_geom = 5;
-    // Only Wiesner's warning is counted: stopped after 5 iterations, the run can
-    // also warn of a station crossed obliquely. It does when this channel's
-    // stations are spread by z rather than by arc length (the default once the
-    // spreading no longer depends on the given inlet station): cos(phi + gamma)
-    // 0.892 at the leading edge, a state the iterations would leave.
+    // (only Wiesner's warning is counted: whether the stations are crossed under
+    // 0.9 depends on how they are spread)
     auto wiesner = [](const yams::api::Result &r)
     { return std::ranges::count_if(r.warnings, [](const std::string &w) { return w.find("Wiesner") != std::string::npos; }); };
-    CHECK(wiesner(yams::api::solve(pb)) == 1);
+    const auto res = yams::api::solve(pb);
+    CAPTURE(res.divergence);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(wiesner(res) == 1);
     // a given factor: no warning
     pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
-    CHECK(wiesner(yams::api::solve(pb)) == 0);
+    const auto given = yams::api::solve(pb);
+    REQUIRE(given.status == yams::api::Status::Converged);
+    CHECK(wiesner(given) == 0);
+}
+
+TEST_CASE("meridionalapi.slip_axial_rotor")
+{
+    // An axial rotor with a slip factor given, its hub rising, its casing flat or
+    // rising: they diverged with the slip's trailing edge Vm read live (it moved
+    // with that station's own mass flow balance), and with the old relaxation at a
+    // relaxation constant of 12. Converged, with less work for less slip.
+    for (double sigma : {0.95, 0.9})
+        for (bool casing_up : {false, true})
+        {
+            CAPTURE(sigma);
+            CAPTURE(casing_up);
+            auto pb = annulus_rotor();
+            pb.hub = straight(0., 0.5, 1., 0.6);
+            if (casing_up)
+                pb.shroud = straight(0., 1.0, 1., 1.1);
+            const auto none = yams::api::solve(pb);
+            REQUIRE(none.status == yams::api::Status::Converged);
+            pb.rows[0].slip = yams::api::Slip{[sigma](double) { return sigma; }};
+            for (double b : {9.6, 12.})
+            {
+                CAPTURE(b);
+                pb.options.relax_constant = b;
+                const auto res = yams::api::solve(pb);
+                CAPTURE(res.divergence);
+                REQUIRE(res.status == yams::api::Status::Converged);
+                CHECK(res.iterations < 500u);
+                const auto &g = *res.solver_case.gi->g, &gn = *none.solver_case.gi->g;
+                const size_t te = res.rows[0].i_te, jm = g.nCols() / 2;
+                CHECK(g(te, jm).Vu < gn(none.rows[0].i_te, jm).Vu);
+                CHECK(g(te, jm).Vu > 0.);
+            }
+        }
 }
 
 TEST_CASE("meridionalapi.centrifugal_refinement")

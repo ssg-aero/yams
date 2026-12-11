@@ -180,6 +180,10 @@ namespace yams
         /// then loses its shape as the stream lines move).
         std::vector<gbs::BSCurve<T, 2>> station_curves;
         std::vector<std::vector<T>> station_params;
+        /// The trailing edge's Vm of each blade row with a slip (BladeInfo::slip),
+        /// per stream line, as the iteration starts: the slip's angle takes it for
+        /// the whole iteration. Set by curvature_solver.
+        std::vector<std::vector<T>> slip_vm;
     };
 
 }

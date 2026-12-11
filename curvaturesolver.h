@@ -368,7 +368,10 @@ namespace yams
                 }
                 g(i, j).bet = g(i, j).k + dev; 
                 // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
-                // with the Vm2 of the previous iteration (exact at convergence), its
+                // with the Vm2 of the previous iteration (exact at convergence), held
+                // for the whole iteration (SolverCase::slip_vm): read live, it moved
+                // with the trailing edge's own mass flow balance, and the slip's
+                // angle at that station chased the Vm it was solving for. Its
                 // deviation from k2 taken through the row as the deviation above (the
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
@@ -376,10 +379,12 @@ namespace yams
                 if (bld && bld->slip)
                 {
                     const auto &te = g(i2, j);
-                    if (te.Vm > 0.)
+                    const auto &held = solver_case.slip_vm;
+                    const T vm2 = size_t(iB) < held.size() && size_t(j) < held[iB].size() ? held[iB][j] : te.Vm;
+                    if (vm2 > 0.)
                     {
                         const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
-                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm));
+                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
                         g(i, j).bet += w * (bet2 - te.k);
                     }
                 }
@@ -1031,6 +1036,12 @@ namespace yams
           // on the grid of the last complete iteration. Any other exception is an
           // error and goes up to the caller.
           relocating = false;
+          // the slip's trailing edge Vm, held for the iteration
+          solver_case.slip_vm.assign(solver_case.bld_info_lst.size(), {});
+          for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
+              if (const auto &bld = solver_case.bld_info_lst[b]; bld.slip)
+                  for (size_t j = 0; j < nj; j++)
+                      solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
           try
           {
             // integrate radial eq equation and update gas properties
