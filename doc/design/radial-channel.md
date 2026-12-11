@@ -125,19 +125,29 @@ struct Problem
 
 - **Aucune rupture de source.** Tous les champs actuels gardent leur sens.
 - **Cas axiaux et mixtes** (carters à z croissant, sans `inlet_station`/`outlet_station`) :
-  même entrée et même sortie à z constant ; stations dures construites comme avant.
-- **Un écart de résultat est possible : la répartition des stations intermédiaires.**
-  Elle passe du z moyen à la longueur méridienne moyenne.
-  - Dans un canal axial à carters droits, c'est la même chose.
-  - Dans un canal mixte, les stations se déplacent un peu.
-  - Les tests existants (Rotor 37 compris) diront de combien. Si l'écart gêne, la
-    répartition en z sera gardée pour les carters à z croissant.
+  les carters y sont suivis par z, comme avant. Grilles et solutions sont **identiques
+  bit à bit** : vérifié sur Rotor 37 (grille et solution), sur un moyeu bossu avec une
+  trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
+  ne vaut donc que pour les autres canaux.
 - **Un cas refusé aujourd'hui deviendra accepté :** une trace de bord qui ne croise pas
-  le canal en z mais le croise géométriquement.
+  le canal en z mais le croise géométriquement (il faut alors une entrée ou une sortie
+  par ses pieds, ou des carters non monotones en z).
 - Pour tbf, la migration est simple :
   - passer `inlet_station`/`outlet_station` depuis ses `StationFeet` ;
   - trier les rangées par le pied de leur BA ;
-  - abandonner le repli `zStart`/`zEnd`.
+  - abandonner le repli `zStart`/`zEnd`. En abscisse curviligne, un bord sans trace est la
+    droite z = cte : elle est refusée si un carter atteint ce z plus d'une fois, comme le
+    BF du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale.
+
+### 2.6 Écarts à la proposition (implémentation)
+
+- `Station::shape`, quand il est donné, définit la station (coupée ou prolongée aux
+  carters, comme une trace) : les pieds ne servent pas.
+- Côté d'un carter : en abscisse curviligne, c'est la distance signée au point le plus
+  proche de la courbe (projection affinée sur la courbe, pas sur sa polyligne), à la
+  tangente au-delà des bouts. En mode z, c'est r − r(z), comme avant. Ce test sert à
+  couper les traces, à orienter une trace et à vérifier que les stations restent dans
+  le canal.
 
 ## 3. Aube-à-aube (`streamtube.h`, `BladeToBladeCurvatureSolver`)
 
@@ -196,7 +206,34 @@ struct Problem
 5. Aube-à-aube radial : `PH`, épaisseur normale, `make_b2b_case`. Test sur le cas
    centrifuge.
 
-L'API Python (`pyams`) n'expose pas `meridionalapi.h` : rien à changer en Python.
+L'API Python (`pyams`) n'expose pas `meridionalapi.h`. Elle gagne seulement
+`BladeToBladeCurvatureSolver.setThickness` (étape 5).
+
+## 5 bis. Résultats
+
+Chaque étape est un commit de `feat/radial-channel`.
+
+- **Diffuseur lisse radial :** Vm·r constant à 1e-9 en incompressible ; en
+  compressible, ρ·Vm·r constant à 1e-3, r·Vu, Tt et Pt conservés. Le cœur méridien
+  n'a demandé aucune retouche.
+- **Canal centrifuge sans aube :** dans le coude, la vitesse au carter dépasse 1,4 fois
+  celle du moyeu (le centre de courbure est du côté du carter) ; elle est uniforme dans
+  le diffuseur. Tt, Pt et r·Vu sont conservés.
+- **Roue centrifuge et diffuseur :**
+  - à 80 000 tr/min en incompressible et à 40 000 tr/min en compressible, le calcul
+    converge : sortie à l'angle métal, travail d'Euler, rothalpie conservée, r·Vu
+    conservé dans le diffuseur ;
+  - **au point nominal en compressible** (80 000 tr/min, 85 m/s), le calcul converge
+    mais finit en `FlowReversal` : des points de plancher au moyeu, au milieu du coude,
+    où Vm descend vers 23 m/s ;
+  - leur nombre baisse quand on raffine les lignes de courant (11 → 7 → 3 avec 11, 21
+    et 41 lignes). C'est la tendance au décollement du côté moyeu sous forte charge, un
+    point de conception de la roue et pas une limite de l'API.
+- **Aube-à-aube** sur la ligne médiane, de l'entrée axiale au diffuseur radial (φ
+  jusqu'à 89,8°) : il converge en gardant le débit, et la condition de Kutta se ferme à
+  1,7° au-delà de l'angle métal.
+- **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`
+  ni `Mf`. Sans `setRotationSpeed`, la convergence changeait d'un calcul à l'autre.
 
 ## 6. Splitter : aube équivalente ou deux aubes dans un canal (à trancher)
 
