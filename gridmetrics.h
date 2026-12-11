@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
+#include <numbers>
 #include <vector>
 #include <diffop.h>
 #include <correlationscax.h>
@@ -75,9 +76,27 @@ namespace yams
                 drqdm = D1_O2_i(g, i, j, fr, fm);
                 dzqdm = D1_O2_i(g, i, j, fz, fm);
                 g(i,j).phi = atan2(drqdm, dzqdm); // Stream line angle
+                // continuous along the stream line: no 2 pi jump where it crosses
+                // +-180 deg (a return channel), the curvature being its derivative
+                if (i > 0)
+                {
+                    const T prev = g(i - 1, j).phi;
+                    while (g(i, j).phi - prev > std::numbers::pi_v<T>)
+                        g(i, j).phi -= 2. * std::numbers::pi_v<T>;
+                    while (g(i, j).phi - prev < -std::numbers::pi_v<T>)
+                        g(i, j).phi += 2. * std::numbers::pi_v<T>;
+                }
                 drqdl = D1_O2_j(g, i, j, fr, fl);
                 dzqdl = D1_O2_j(g, i, j, fz, fl);
                 g(i,j).gam = atan2(dzqdl, drqdl); // Span line angle
+                if (j > 0) // continuous along the station
+                {
+                    const T prev = g(i, j - 1).gam;
+                    while (g(i, j).gam - prev > std::numbers::pi_v<T>)
+                        g(i, j).gam -= 2. * std::numbers::pi_v<T>;
+                    while (g(i, j).gam - prev < -std::numbers::pi_v<T>)
+                        g(i, j).gam += 2. * std::numbers::pi_v<T>;
+                }
                 // if(i==0)
                 // {
                 //     g(i,j).phi = atan2( (g(i+1,j).y-g(i,j).y) , (g(i+1,j).x-g(i,j).x) );

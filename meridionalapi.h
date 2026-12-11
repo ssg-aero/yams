@@ -122,6 +122,12 @@ namespace yams::api
         /// about a tenth more iterations than DoubleDifferentiation; 0.5 by 5 to 11,
         /// for nearly twice the iterations.
         double curvature_blend{0.2};
+        /// The flow must cross the computing stations: cos(phi + gamma), the
+        /// meridional velocity's component normal to the station, at least this on
+        /// the initial grid (0.3: stations at most 72.5 deg off the normal to the
+        /// stream lines), else make_case refuses the case. Below it the mass flow and
+        /// the stream lines' relocation are ill-conditioned.
+        double min_crossing_cos{0.3};
     };
 
     using yams::default_relax_constant;
@@ -164,11 +170,12 @@ namespace yams::api
         Curve2d hub;      ///< (z, r) curve
         Curve2d shroud;   ///< (z, r) curve
         std::vector<BladeRow> rows;
-        std::optional<Station> inlet_station;   ///< the inlet station (by default, see above)
-        std::optional<Station> outlet_station;  ///< the outlet station (by default, see above)
         Inlet inlet;
         Gas gas;
         Options options;
+        // last: a positional aggregate initialisation of the fields before still compiles
+        std::optional<Station> inlet_station;   ///< the inlet station (by default, see above)
+        std::optional<Station> outlet_station;  ///< the outlet station (by default, see above)
     };
 
     enum class Status
@@ -687,6 +694,14 @@ namespace yams::api
         {
             const double d1 = cross(minus(b, a), minus(c, a)), d2 = cross(minus(b, a), minus(d, a));
             const double d3 = cross(minus(d, c), minus(a, c)), d4 = cross(minus(d, c), minus(b, c));
+            if (d1 == 0. && d2 == 0.)
+            {
+                // on one line: they cross where their intervals along it overlap
+                const Vec2 u = minus(b, a);
+                auto t = [&](const Vec2 &p) { return u[0] * (p[0] - a[0]) + u[1] * (p[1] - a[1]); };
+                const double tc = t(c), td = t(d), uu = u[0] * u[0] + u[1] * u[1];
+                return std::max(tc, td) >= 0. && std::min(tc, td) <= uu;
+            }
             return ((d1 <= 0. && d2 >= 0.) || (d1 >= 0. && d2 <= 0.)) && ((d3 <= 0. && d4 >= 0.) || (d3 >= 0. && d4 <= 0.));
         }
 
@@ -799,6 +814,22 @@ namespace yams::api
         std::vector<std::vector<detail::Vec2>> hard_pts;
         for (const auto &st : hard)
             hard_pts.push_back(detail::station_points(hub, shroud, st));
+        // Inside the channel at every point of their shapes: a default inlet or
+        // outlet between the walls' ends crosses a wall when the walls do not start
+        // (end) facing each other.
+        if (!by_z)
+            for (size_t k = 0; k < hard.size(); k++)
+                for (size_t d = 1; d + 1 < n_shape; d++)
+                    if (!(hub.side(hard_pts[k][d]) > 0. && shroud.side(hard_pts[k][d]) < 0.))
+                    {
+                        const bool by_default = (k == 0 && !pb.inlet_station) || (k + 1 == hard.size() && !pb.outlet_station);
+                        throw std::invalid_argument(
+                            k == 0 ? (by_default ? "yams: the default inlet station, between the walls' starts, leaves the channel: give the inlet station by its feet"
+                                                 : "yams: the inlet station leaves the channel between the hub and the shroud")
+                            : k + 1 == hard.size() ? (by_default ? "yams: the default outlet station, between the walls' ends, leaves the channel: give the outlet station by its feet"
+                                                                 : "yams: the outlet station leaves the channel between the hub and the shroud")
+                                                   : "yams: a blade row edge's station leaves the channel between the hub and the shroud");
+                    }
         const char *order_error = "yams: blade rows must be inside the channel, in order from the inlet to the outlet, "
                                   "with their leading edge before their trailing edge and no overlap";
         for (size_t k = 1; k < hard.size(); k++)
@@ -869,6 +900,19 @@ namespace yams::api
             stations.push_back({size_t(b.i1), size_t(b.i2)});
         }
         auto sc = make_solver_case<double>(std::move(g), blades);
+        // The flow crosses every station, on the same side
+        if (!(opt.min_crossing_cos > 0. && opt.min_crossing_cos < 1.))
+            throw std::invalid_argument("yams: min_crossing_cos must be in ]0, 1[");
+        {
+            const auto &gs = *sc.gi->g;
+            for (size_t i = 0; i < gs.nRows(); i++)
+                for (size_t j = 0; j < gs.nCols(); j++)
+                    if (!(gs(i, j).cgp >= opt.min_crossing_cos))
+                        throw std::invalid_argument(
+                            "yams: the flow crosses station " + std::to_string(i) + " at stream line " + std::to_string(j) +
+                            " at cos(phi + gamma) = " + std::to_string(gs(i, j).cgp) + ", under min_crossing_cos " +
+                            std::to_string(opt.min_crossing_cos) + ": a station too close to the stream lines' direction (a row edge lying along the flow)");
+        }
 
         // The stations keep their shapes: the stream lines move along them
         std::vector<double> u_shape(n_shape), u_grid(nj);

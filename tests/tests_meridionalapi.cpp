@@ -292,6 +292,9 @@ TEST_CASE("meridionalapi.stations_inside_the_channel")
     auto pb = annulus_rotor();
     pb.hub = Curve2d{{{0., 0.5}, {0.5, 0.9}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
     pb.rows[0].le_trace = straight(0.9, 0.572, 0.1, 1.0);
+    // a test of the cut only: the trace and the stations next to it lie almost along
+    // the hub flow (cos(phi + gamma) down to 0.085), which the default threshold refuses
+    pb.options.min_crossing_cos = 0.05;
     pb.rows[0].z_te = 0.95;
     std::vector<yams::api::RowStations> rows;
     const auto sc = yams::api::make_case(pb, &rows);
@@ -1241,4 +1244,110 @@ TEST_CASE("meridionalapi.inlet_swirl")
         CHECK(g(0, j).Tt == doctest::Approx(288.15));
         CHECK(g(0, j).Pt == doctest::Approx(101325.));
     }
+}
+
+TEST_CASE("meridionalapi.crossing_cos")
+{
+    // A leading edge trace lying along the flow of a long annulus: the flow crosses it
+    // at cos(phi + gamma) = 0.5 / hypot(1.8, 0.5) = 0.27, under the default 0.3.
+    auto pb = annulus_rotor();
+    pb.hub = straight(0., 0.5, 3., 0.5);
+    pb.shroud = straight(0., 1.0, 3., 1.0);
+    pb.rows[0].le_trace = straight(0.5, 0.5, 2.3, 1.0);
+    pb.rows[0].z_te = 2.6;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an edge along the flow accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("min_crossing_cos") != std::string::npos);
+    }
+    // accepted with a lower threshold
+    pb.options.min_crossing_cos = 0.2;
+    REQUIRE_NOTHROW(yams::api::make_case(pb));
+    // a threshold outside ]0, 1[
+    pb.options.min_crossing_cos = 0.;
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    pb.options.min_crossing_cos = 1.;
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+
+    // the centrifugal impeller's bend passes, well above the threshold
+    const auto sc = yams::api::make_case(yams::tests::centrifugal_problem());
+    double c_min = 1.;
+    for (const auto &p : *sc.gi->g)
+        c_min = std::min(c_min, p.cgp);
+    CHECK(c_min > 0.5);
+}
+
+TEST_CASE("meridionalapi.default_inlet_leaving_the_channel")
+{
+    // The default inlet station is the segment between the walls' starts. The hub
+    // rises steeply from its start, above that segment: refused, with the advice to
+    // give the inlet by its feet.
+    yams::api::Problem pb;
+    pb.hub = Curve2d{{{0., 0.5}, {0.2, 1.2}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
+    pb.shroud = straight(0.5, 1.0, 1.5, 1.0);
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    pb.inlet.vm_mean = 30.;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a default inlet outside the channel accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("default inlet station") != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.return_channel_curvature")
+{
+    // A U-bend on concentric arcs (centre (0, 1)): out radially, back along -z, then
+    // in radially. phi goes from 90 to 270 deg, through 180 where atan2 jumps: it stays
+    // continuous along the stream lines and the curvature is 1 / R on the walls.
+    constexpr double pi = std::numbers::pi;
+    auto arc = [pi](double R)
+    {
+        const size_t n = 61;
+        std::vector<std::array<double, 2>> pts(n);
+        std::vector<double> u(n);
+        for (size_t k = 0; k < n; k++)
+        {
+            u[k] = double(k) / (n - 1);
+            const double th = pi * u[k];
+            pts[k] = {R * std::cos(th), 1. + R * std::sin(th)};
+        }
+        return gbs::interpolate(pts, u, 3);
+    };
+    yams::api::Problem pb;
+    pb.hub = arc(0.4);    // the outer arc: the shroud is on the left going downstream
+    pb.shroud = arc(0.2);
+    pb.inlet.vm_mean = 30.;
+    pb.options.n_stations = 61;
+    const auto sc = yams::api::make_case(pb);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    for (size_t j = 0; j < nj; j++)
+    {
+        CHECK(g(0, j).phi == doctest::Approx(pi / 2).epsilon(1e-2));
+        CHECK(g(ni - 1, j).phi == doctest::Approx(3 * pi / 2).epsilon(1e-2));
+        for (size_t i = 1; i < ni; i++)
+            REQUIRE(g(i, j).phi > g(i - 1, j).phi);
+    }
+    for (size_t i = 2; i + 2 < ni; i++)
+    {
+        CAPTURE(i);
+        CHECK(g(i, 0).cur == doctest::Approx(1. / 0.4).epsilon(2e-2));
+        CHECK(g(i, nj - 1).cur == doctest::Approx(1. / 0.2).epsilon(2e-2));
+        for (size_t j = 0; j < nj; j++)
+            REQUIRE(std::abs(g(i, j).cgp - 1.) < 1e-3);
+    }
+    // the inlet and the outlet are on one line (r = 1) without overlapping: they do
+    // not cross
+    using yams::api::detail::segments_cross;
+    CHECK_FALSE(segments_cross({0.4, 1.}, {0.2, 1.}, {-0.4, 1.}, {-0.2, 1.}));
+    CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.3, 1.}, {-0.2, 1.}));
+    CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.2, 1.}, {-0.2, 1.}));
 }

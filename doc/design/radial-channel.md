@@ -175,8 +175,11 @@ en fin de struct.
     γ suit les stations.
   - Sous le seuil, le débit (en cos(φ + γ)) et la relocalisation des lignes de courant
     sont mal conditionnés. Le cas est **refusé**, avec la station, la ligne et la valeur.
-  - Le coude à 90° du centrifuge le passe, et un test le couvre. Un bord très couché
-    le long de l'écoulement est refusé (test).
+  - Le coude à 90° du centrifuge le passe (cos(φ + γ) > 0,5 partout), et un test le
+    couvre. Un bord très couché le long de l'écoulement est refusé (test, cos = 0,27).
+  - Rotor 37 le passe, et sa grille reste identique au bit près. Seul le test de
+    découpe d'une trace couchée sur une bosse du moyeu (cos = 0,085, une géométrie de
+    test, pas un cas à résoudre) abaisse le seuil à 0,05.
 - **φ continu le long des lignes de courant.**
   - `compute_angles` déroule φ (et γ, le long des stations) par multiples de 2π, pour
     qu'il ne saute pas au passage de ±180°.
