@@ -161,10 +161,19 @@ directement (Python, `SolverCase`) ne change pas.
 - `Options::meridional_gradient` : `MeridionalGradient {Auto, On, Off}`, en fin de
   struct, `Auto` par défaut.
   - `Auto` : les termes sont pris si un point de la grille initiale a
-    cos(φ + γ) < `warn_crossing_cos` (0,9), sinon non. Un canal axial garde ainsi ses
-    résultats, et un canal radial ou des bords obliques sont corrigés.
-  - `On` / `Off` forcent le choix. `Result::solver_case.use_meridional_grad` dit
-    lequel a été pris.
+    cos(φ + γ) < `warn_crossing_cos` (0,9), sinon non. Un canal radial, des bords
+    obliques ou un cône de moyeu sont corrigés. Un canal axial garde ses résultats
+    au bit près, **y compris ce que les termes y changeraient** : sur Rotor 37 (grille
+    à cos 0,92), le rapport de pression reste sans l'écart de +0,3 % que les termes
+    y apportent (§ 4.2), et sans avertissement. C'est le prix de la compatibilité (décision de Sébastien).
+  - **`Auto` relance sans les termes un calcul qui diverge avec eux** (décision de
+    Sébastien, option 2 de la vérification) : depuis le même état initial
+    (`make_case` refait), le statut et le résultat rendus sont ceux de la relance,
+    et `Result::warnings` commence par un avertissement qui dit pourquoi (itérations,
+    cause de la divergence). C'est le garde-fou contre F4 (§ 6) ; il ne coûte que
+    sur les cas qui divergent.
+  - `On` force les termes et rend une divergence telle quelle ; `Off` les exclut.
+    `Result::solver_case.use_meridional_grad` dit si le résultat les a.
 - Termes inactifs (`Off`, ou `Auto` sur un canal axial), l'API donne les résultats
   d'avant, bit à bit. Vérifié en `Auto` contre `fix/relaxation-stations` (2231fe1),
   grilles et solutions en `%a`, aucun n'y active les termes : Rotor 37, le rotor
@@ -318,10 +327,12 @@ Les seuils deviennent :
   - avec les termes, sous `warn_crossing_cos_with_gradient` = 0,5 sur la grille
     de la solution : les itérations ralentissent et la convergence se perd vers
     0,37. L'erreur sur Vm, elle, reste petite : l'ancien message ne vaut plus ;
-  - sans les termes, sous `warn_crossing_cos` = 0,9, avec l'ancien message (Vm r à
-    environ 5 % près à 0,9, `meridional_gradient: On` comme remède). En `Auto`,
-    cela n'arrive que si la grille passe sous 0,9 pendant le calcul alors que la
-    grille initiale n'y était pas.
+  - sans les termes, sous `warn_crossing_cos` = 0,9 : Vm r à environ 5 % près à
+    0,9. Le message cite `On`, mais avec son risque : il peut diverger dans une
+    rangée aux stations serrées (§ 6). En `Auto`, cela arrive si la grille passe
+    sous 0,9 pendant le calcul alors que la grille initiale n'y était pas (l'hélice
+    de base, cos 0,855 sur la solution, pour laquelle `On` diverge à 51 stations),
+    ou après une relance sans les termes.
   - `warn_crossing_cos` sert donc deux fois : seuil d'`Auto` et avertissement sans
     les termes. Un même seuil est cohérent : là où l'erreur sans les termes mérite un
     avertissement, `Auto` les prend.
@@ -355,13 +366,27 @@ Option désactivée, elle converge à 61 stations en 5755 itérations.
   stabilise le cas à 51 stations qu'en le multipliant par 8. À 61 stations, le cas
   diverge toujours.
 
-**Avec `Auto`, ce cas ne prend pas les termes** (canal axial, grille initiale au-dessus
-de 0,9) : `propeller_stations` converge à 17, 31 et 61 stations comme sans eux, et le
-vérifie (`use_meridional_grad` faux). La divergence n'apparaît qu'en forçant `On`.
+**Avec `Auto`, l'hélice à moyeu cylindrique ne prend pas les termes** (grille initiale
+au-dessus de 0,9) : `propeller_stations` converge à 15, 31 et 61 stations comme sans
+eux, et le vérifie (`use_meridional_grad` faux).
 
-**Point ouvert, pour une PR de suite** (non corrigé ici) : un cas radial ou à bords
-obliques, donc en `Auto` avec les termes, dont une rangée a des stations aussi
-serrées divergerait de même. Pistes : un stencil de dérivation plus large que
+**Mais `Auto` peut rencontrer F4 hors d'un canal radial.** La même hélice avec un
+**cône de moyeu** (moyeu de r0 à 0,1 sur l'amont, un cas courant de fan ou
+d'hélice) a une grille initiale sous 0,9 : `Auto` prend les termes.
+
+| r0 | Stations | Termes (`On`) | Sans (`Off`) | `Auto` |
+|---|---|---|---|---|
+| 0,05 | 31 | converge, 2674 | converge, 2957 | avec les termes, 2674 |
+| 0,05 | 51 | diverge, 290 | converge, 7938 | relancé sans, 7938, averti |
+| 0,07 | 51 | diverge, 195 | non convergé en 8000 | relancé sans, non convergé, averti |
+
+Les tests `meridional_gradient_auto_hub_cone` (31 stations, les termes pris) et
+`meridional_gradient_auto_rerun` (51 stations, la relance ; `On` y diverge) le
+fixent.
+
+**Point ouvert, pour une PR de suite** (non corrigé ici) : F4 lui-même. Tant qu'il
+n'est pas corrigé, un cas où les termes divergent perd leur correction (la relance
+est sans eux), et `On` diverge. Pistes : un stencil de dérivation plus large que
 l'espacement des stations dans les rangées serrées, F4 implicite dans l'intégration
 le long de la station, ou un facteur de relaxation qui tienne compte de F4 sans le
 facteur 8 empirique.

@@ -1658,6 +1658,8 @@ TEST_CASE("meridionalapi.radial_diffuser_oblique_stations")
             CHECK(err0 > 0.8 * err_off);
             REQUIRE(off.warnings.size() == 1u);
             CHECK(off.warnings[0].find("meridional_gradient") != std::string::npos);
+            // On is not offered as a remedy without the risk it carries
+            CHECK(off.warnings[0].find("can diverge in a blade row with close stations") != std::string::npos);
         }
         else
             CHECK(off.warnings.empty());
@@ -1892,4 +1894,56 @@ TEST_CASE("meridionalapi.centrifugal_refinement")
     CHECK(d2 < 0.6 * d1);
     CHECK(diff(res[0], res[1], true) < 1e-4);
     CHECK(diff(res[1], res[2], true) < 1e-4);
+}
+
+namespace
+{
+    // Turbo Blade Forge's propeller with a hub cone, from r0 at the inlet to 0.1
+    // (a fan's or propeller's spinner): its stations crossed under 0.9 near the
+    // cone, Auto takes the meridional gradient's terms.
+    yams::api::Problem propeller_hub_cone(double r0, size_t n_stations)
+    {
+        auto pb = yams::tests::propeller_problem_yams_sign();
+        pb.hub = Curve2d{{{-0.125, r0}, {-0.07, 0.1}, {0.04, 0.1}, {0.125, 0.1}}, {0., 0., 0., 0., 1., 1., 1., 1.}, 3};
+        pb.options.n_stations = n_stations;
+        pb.options.max_geom = 8000;
+        return pb;
+    }
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
+{
+    // An axial channel with a hub cone: Auto takes the terms (its initial grid at
+    // cos(phi + gamma) 0.74), and converges with them at 31 stations (2674
+    // iterations, 2957 without).
+    const auto res = yams::api::solve(propeller_hub_cone(0.05, 31));
+    CAPTURE(res.divergence);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.solver_case.use_meridional_grad);
+    CHECK(res.mass_flow_error < 1e-3);
+    CHECK(res.warnings.empty());
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
+{
+    // At 51 stations the terms make the propeller diverge from its leading edge's
+    // close stations (290 iterations, doc/design/meridional-gradient.md, 6): Auto
+    // runs it again without them, converged (7938 iterations, as Off), warned.
+    // On returns the divergence as it is.
+    auto pb = propeller_hub_cone(0.05, 51);
+    const auto res = yams::api::solve(pb);
+    CAPTURE(res.divergence);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK_FALSE(res.solver_case.use_meridional_grad);
+    REQUIRE_FALSE(res.warnings.empty());
+    CHECK(res.warnings[0].find("diverged with the meridional gradient's terms") != std::string::npos);
+    CHECK(res.warnings[0].find("run again without them") != std::string::npos);
+
+    pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
+    pb.options.max_geom = 400;
+    const auto on = yams::api::solve(pb);
+    CHECK(on.status == yams::api::Status::Diverged);
+    CHECK(on.solver_case.use_meridional_grad);
+    for (const auto &w : on.warnings)
+        CHECK(w.find("run again without them") == std::string::npos);
 }

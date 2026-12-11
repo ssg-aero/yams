@@ -138,9 +138,16 @@ namespace yams::api
     {
         /// On when the initial grid has a station crossed under
         /// Options::warn_crossing_cos (0.9): a radial or bent channel, oblique
-        /// edges; off otherwise, an axial channel's results unchanged
+        /// edges, a hub cone. Off otherwise: an axial channel's results unchanged,
+        /// bit for bit, including what the terms would change there (Rotor 37's
+        /// total pressure ratio +0.3 %, doc/design/meridional-gradient.md, 4.2).
+        /// A run that diverges with the terms is run again without them, from the
+        /// same initial state: the result is the second run's, warned
+        /// (Result::warnings).
         Auto,
-        On,   ///< always
+        /// Always, a divergence returned as it is. The terms can make a blade row
+        /// with close stations diverge (doc/design/meridional-gradient.md, 6).
+        On,
         Off,  ///< never: the stations taken as normal to the stream lines
     };
 
@@ -204,8 +211,9 @@ namespace yams::api
         /// cos(phi + gamma) = 0.894 and by 9.4 % at 0.707 (0.04 % and 0.10 % with
         /// them, at 21 stations). Auto by default: on only for a channel whose
         /// initial grid is crossed under warn_crossing_cos, an axial channel's
-        /// results the same as without them, bit for bit. Result::solver_case
-        /// .use_meridional_grad says which.
+        /// results the same as without them, bit for bit; a run diverging with them
+        /// run again without (MeridionalGradient::Auto). Result::solver_case
+        /// .use_meridional_grad says whether the result has them.
         MeridionalGradient meridional_gradient{MeridionalGradient::Auto};
         /// With the meridional gradient's terms, a warning under this
         /// cos(phi + gamma) on the solution's grid (Result::warnings): the
@@ -358,7 +366,9 @@ namespace yams::api
         ///   gradient's terms (Vm off), under warn_crossing_cos_with_gradient with
         ///   them (slow iterations): how many points, the least value and where;
         /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
-        ///   wiesner_ratio_warning.
+        ///   wiesner_ratio_warning;
+        /// - a run diverged with the meridional gradient's terms in
+        ///   MeridionalGradient::Auto, run again without them (this result).
         std::vector<std::string> warnings;
     };
 
@@ -1166,6 +1176,27 @@ namespace yams::api
         curvature_solver(sc);
         sc.on_iteration = nullptr; // do not keep a reference to the callback
 
+        // Auto: a run diverging with the meridional gradient's terms is run again
+        // without them, from the same initial state (they can make a blade row with
+        // close stations diverge, doc/design/meridional-gradient.md, 6)
+        if (pb.options.meridional_gradient == MeridionalGradient::Auto && sc.use_meridional_grad && !sc.cancelled)
+        {
+            const auto &gd = *sc.gi->g;
+            const bool finite = std::all_of(gd.begin(), gd.end(), [](const auto &gp)
+                                            { return std::isfinite(gp.Vm) && std::isfinite(gp.Ps) && std::isfinite(gp.Ts) && std::isfinite(gp.Vu); });
+            if (sc.diverged || !finite)
+            {
+                auto off = pb;
+                off.options.meridional_gradient = MeridionalGradient::Off;
+                auto rerun = solve(off, progress);
+                rerun.warnings.insert(rerun.warnings.begin(),
+                                      std::format("diverged with the meridional gradient's terms (Options::meridional_gradient Auto) "
+                                                  "after {} iterations ({}): run again without them, this result is without them",
+                                                  sc.log.delta_pos_max.size(), sc.divergence.empty() ? "values not finite" : sc.divergence));
+                return rerun;
+            }
+        }
+
         res.iterations = sc.log.delta_pos_max.size();
         res.divergence = sc.divergence;
         res.residual_max = sc.log.delta_pos_max;
@@ -1202,8 +1233,9 @@ namespace yams::api
                     "stream line {}: {}",
                     n_oblique, warn_cos, g(i_min, j_min).cgp, i_min, j_min,
                     grad ? "the iterations slow down along very oblique stations and stop converging towards 0.37"
-                         : "without the meridional gradient's terms (Options::meridional_gradient: On), Vm r is about 5 % off "
-                           "at 0.9 on a radial diffuser"));
+                         : "without the meridional gradient's terms, Vm r is about 5 % off at 0.9 on a radial diffuser "
+                           "(Options::meridional_gradient On takes them, but can diverge in a blade row with close stations: "
+                           "doc/design/meridional-gradient.md, 6)"));
             const size_t nj = g.nCols();
             auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
             for (size_t r = 0; r < pb.rows.size() && r < res.rows.size(); r++)
