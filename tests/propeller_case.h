@@ -3,9 +3,11 @@
 // hub ratio 0.2, 2 flat-plate blades, 3000 rpm), as a yams::api::Problem: the
 // channel, the metal angles and the edge traces that Turbo Blade Forge gives
 // to yams, with its default operating point (lengths in m). The metal angles are
-// in Turbo Blade Forge's sign, opposite to yams' convention (beta = atan2(Wu, Vm),
-// Wu = Vu - omega r: with a positive rpm and no inlet swirl the relative inlet flow
-// is at beta < 0, these angles are positive).
+// those of Turbo Blade Forge's former template, of the opposite sign to yams'
+// convention (beta = atan2(Wu, Vm), Wu = Vu - omega r: with a positive rpm and no
+// inlet swirl the relative inlet flow is at beta < 0, these angles are positive).
+// Turbo Blade Forge has since taken yams' convention (its PR 86): the case stays
+// as one of robustness.
 //
 // - hub, shroud: cylinders, cubic curves from z = -0.125 to 0.125;
 // - metal angle: linear between the nine section heights, 1.1e-6 rad more at
