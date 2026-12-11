@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.17.0)
 project(yams_tests LANGUAGES CXX)
 
 find_package(doctest REQUIRED)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MsvcImportedOptions.cmake)
 
 option(YAMS_TESTS_PLOT "Open the interactive VTK plots of the C++ tests (blocks until each window is closed)" OFF)
 
@@ -61,3 +62,6 @@ foreach(file_name ${SRC_LIST})
     add_test(NAME ${exe_name} COMMAND ${exe_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     install(TARGETS ${exe_name})
 endforeach()
+
+# The MSVC options filter of cmake/MsvcImportedOptions.cmake, on any platform
+add_test(NAME cmake_msvc_options COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/msvc_options.cmake)
