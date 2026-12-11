@@ -1726,3 +1726,57 @@ TEST_CASE("meridionalapi.leading_edge_on_the_inlet")
         CHECK(std::string{e.what()}.find("blade row R1's leading edge: ") != std::string::npos);
     }
 }
+
+TEST_CASE("meridionalapi.edges_by_feet")
+{
+    // A row's edges by their feet: the stations of the straight traces between the
+    // same points (the walls' parameters are their z here).
+    auto pb = annulus_rotor();
+    pb.rows[0].le = yams::api::Station{.hub = 0.38, .shroud = 0.42};
+    pb.rows[0].te = yams::api::Station{.hub = 0.58, .shroud = 0.64};
+    auto pt = annulus_rotor();
+    pt.rows[0].le_trace = straight(0.38, 0.5, 0.42, 1.0);
+    pt.rows[0].te_trace = straight(0.58, 0.5, 0.64, 1.0);
+    std::vector<yams::api::RowStations> rf, rt;
+    const auto sf = yams::api::make_case(pb, &rf), st = yams::api::make_case(pt, &rt);
+    const auto &gf = *sf.gi->g, &gt = *st.gi->g;
+    REQUIRE(gf.nRows() == gt.nRows());
+    CHECK(rf[0].i_le == rt[0].i_le);
+    CHECK(rf[0].i_te == rt[0].i_te);
+    for (size_t i = 0; i < gf.nRows(); i++)
+        for (size_t j = 0; j < gf.nCols(); j++)
+        {
+            CHECK(gf(i, j).x == doctest::Approx(gt(i, j).x).epsilon(1e-9));
+            CHECK(gf(i, j).y == doctest::Approx(gt(i, j).y).epsilon(1e-9));
+        }
+
+    // both a trace and feet: refused
+    pb.rows[0].le_trace = pt.rows[0].le_trace;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an edge given both by its trace and its feet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("blade row R1's leading edge: given both") != std::string::npos);
+    }
+
+    // The centrifugal template not prolonged, its trailing edge by its feet on the
+    // walls' ends: the outlet, as its trace
+    auto pc = yams::tests::centrifugal_problem(false);
+    const auto by_trace = yams::api::make_case(pc);
+    pc.rows[0].te_trace.reset();
+    pc.rows[0].te = yams::api::Station{.hub = 1., .shroud = 1.};
+    std::vector<yams::api::RowStations> rc;
+    const auto by_feet = yams::api::make_case(pc, &rc);
+    const auto &ga = *by_trace.gi->g, &gb = *by_feet.gi->g;
+    REQUIRE(ga.nRows() == gb.nRows());
+    CHECK(rc[0].i_te == gb.nRows() - 1);
+    for (size_t i = 0; i < ga.nRows(); i++)
+        for (size_t j = 0; j < ga.nCols(); j++)
+        {
+            CHECK(gb(i, j).x == doctest::Approx(ga(i, j).x).epsilon(1e-9));
+            CHECK(gb(i, j).y == doctest::Approx(ga(i, j).y).epsilon(1e-9));
+        }
+}

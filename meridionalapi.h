@@ -82,6 +82,21 @@ namespace yams::api
     }
 
     /// Blade row: its edges at constant z, or along their meridional traces
+    /// A computing station across the channel: the segment between its feet on the
+    /// walls, or a curve.
+    struct Station
+    {
+        /// Foot on the hub: the hub's parameter normalised to [0, 1] over its
+        /// bounds (0 at its start, the inlet; Turbo Blade Forge's StationFeet, the
+        /// HUB_SHR_SPANS of tbs)
+        double hub{};
+        double shroud{};  ///< foot on the shroud: its parameter normalised to [0, 1]
+        /// The station's shape, a (z, r) curve across the channel (either way): when
+        /// given, the station is its part between the walls, cut or prolonged there as
+        /// an edge trace (BladeRow::le_trace), and the feet are not used.
+        std::optional<Curve2d> shape;
+    };
+
     struct BladeRow
     {
         std::string name;
@@ -111,6 +126,13 @@ namespace yams::api
         /// blades): they count in the slip model's blade count, Z = blade_count +
         /// splitter_count, and nowhere else (no blockage is modelled)
         size_t splitter_count{};
+        /// The edges by their feet on the walls (or a shape), when their traces are
+        /// not given: the leading edge's station is le's, the trailing edge's te's
+        /// (Problem::inlet_station's convention), and z_le / z_te are not used. The
+        /// fallback of a radial row whose traces are unusable: its edges' stations
+        /// between the points where they meet the walls. With a trace too: refused.
+        std::optional<Station> le;
+        std::optional<Station> te;
     };
 
     /// Inlet conditions as functions of the relative span l in [0, 1] (hub to shroud).
@@ -192,21 +214,6 @@ namespace yams::api
 
     using yams::default_relax_constant;
     using yams::max_relax_constant;
-
-    /// A computing station across the channel: the segment between its feet on the
-    /// walls, or a curve.
-    struct Station
-    {
-        /// Foot on the hub: the hub's parameter normalised to [0, 1] over its
-        /// bounds (0 at its start, the inlet; Turbo Blade Forge's StationFeet, the
-        /// HUB_SHR_SPANS of tbs)
-        double hub{};
-        double shroud{};  ///< foot on the shroud: its parameter normalised to [0, 1]
-        /// The station's shape, a (z, r) curve across the channel (either way): when
-        /// given, the station is its part between the walls, cut or prolonged there as
-        /// an edge trace (BladeRow::le_trace), and the feet are not used.
-        std::optional<Curve2d> shape;
-    };
 
     /**
      * The channel, its blade rows and conditions.
@@ -941,9 +948,19 @@ namespace yams::api
         auto edge_station = [&](const BladeRow &row, bool te) -> detail::StationShape
         {
             const auto &trace = te ? row.te_trace : row.le_trace;
+            const auto &feet = te ? row.te : row.le;
             const std::string what = "yams: blade row " + row.name + "'s " + (te ? "trailing" : "leading") + " edge: ";
+            if (trace && feet)
+                throw std::invalid_argument(what + "given both by its trace and by its feet (BladeRow::" + (te ? "te" : "le") + "), give one");
             try
             {
+                if (feet)
+                {
+                    // on the walls' ends (starts): as a trace there
+                    if (!feet->shape && feet->hub == feet->shroud && (feet->hub == 0. || feet->hub == 1.))
+                        edge_on_end.back() = feet->hub == 1. ? 1 : -1;
+                    return station(*feet);
+                }
                 if (!trace)
                     return detail::constant_z(hub, shroud, te ? row.z_te : row.z_le, n_shape);
                 for (bool at_end : {false, true})
