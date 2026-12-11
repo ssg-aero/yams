@@ -185,7 +185,11 @@ namespace yams::api
         /// oscillate and the solver does not converge; with local_relaxation it
         /// converges, in a number of iterations growing as its inverse squared.
         double station_spacing{};
-        std::string divergence;             ///< why, when the stream lines could no longer be relocated
+        /// why, when the stream lines could no longer be relocated. After
+        /// Status::Diverged, solver_case's grid positions are those of the last
+        /// complete iteration (restored), but its fields (Vm, Ps, Ts, q...) are those
+        /// of the iteration that failed, possibly not finite.
+        std::string divergence;
         /// Grid points where the solver holds Vm at the sonic limit (meridional
         /// Mach number 1): Status::Choked when the run converges with any.
         size_t sonic_points{};
