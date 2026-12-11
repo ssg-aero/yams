@@ -216,6 +216,11 @@ en fin de struct.
 - Pour tbf, la migration est simple :
   - passer `inlet_station`/`outlet_station` depuis ses `StationFeet` (la
     répartition reste en z sur un canal à z croissant) ;
+  - pour un canal qui devient radial (centrifuge), passer
+    `Options::station_spacing = StationSpacing::ArcLength` : `Auto` y garde la
+    répartition en z tant que z croît, et serre les stations là où les carters
+    tournent. Sur le gabarit centrifuge non prolongé, cos(φ + γ) minimal 0,88 au lieu
+    de 0,70, et 495 itérations au lieu de 699 ;
   - trier les rangées par le pied de leur BA ;
   - remplacer le repli `zStart`/`zEnd` par les pieds des bords (`BladeRow::le` /
     `te`, § 2.3). En abscisse curviligne, un bord sans trace ni pieds est la droite
