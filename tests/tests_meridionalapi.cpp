@@ -1648,3 +1648,81 @@ TEST_CASE("meridionalapi.centrifugal_refinement")
     CHECK(diff(res[0], res[1], true) < 1e-4);
     CHECK(diff(res[1], res[2], true) < 1e-4);
 }
+
+TEST_CASE("meridionalapi.trailing_edge_on_the_outlet")
+{
+    // Turbo Blade Forge's centrifugal template as it is, its casings ending at R2 on
+    // the trailing edge: the edge's station is the outlet, the last of the grid.
+    auto pb = yams::tests::centrifugal_problem(false);
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    CHECK(ni == pb.options.n_stations);
+    CHECK(rows[0].i_te == ni - 1);
+    for (size_t j = 0; j < nj; j++)
+        CHECK(g(ni - 1, j).y == doctest::Approx(yams::tests::centrifugal_r2));
+    CHECK(g(ni - 1, 0).x == doctest::Approx(0.035));
+    CHECK(g(ni - 1, nj - 1).x == doctest::Approx(0.030));
+
+    // With Wiesner's slip it converges; the flow leaves the impeller as with the
+    // casings prolonged (Vu within 1 % at mid span: 299.1 against 300.6 m/s)
+    pb.rows[0].slip = yams::api::Slip{};
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.mass_flow_error < 1e-3);
+    auto pp = yams::tests::centrifugal_problem();
+    pp.rows[0].slip = yams::api::Slip{};
+    const auto prolonged = yams::api::solve(pp);
+    REQUIRE(prolonged.status == yams::api::Status::Converged);
+    const auto &gp = *prolonged.solver_case.gi->g;
+    const auto &gr = *res.solver_case.gi->g;
+    CHECK(gr(ni - 1, nj / 2).Vu == doctest::Approx(gp(prolonged.rows[0].i_te, nj / 2).Vu).epsilon(0.01));
+
+    // An outlet given elsewhere: refused, the edge and the remedy named
+    pb.outlet_station = yams::api::Station{.hub = 0.9, .shroud = 0.9};
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an outlet given before the trailing edge on the end of the channel was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("trailing edge of blade row Impeller") != std::string::npos);
+        CHECK(m.find("outlet station") != std::string::npos);
+    }
+    // the same feet as the edge's: one station
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    CHECK(yams::api::make_case(pb).gi->g->nRows() == ni);
+}
+
+TEST_CASE("meridionalapi.leading_edge_on_the_inlet")
+{
+    // The solver takes its inlet conditions on the first station: a leading edge
+    // there is refused, the row named, the remedy given.
+    auto pb = annulus_rotor();
+    pb.rows[0].le_trace = straight(0., 0.5, 0., 1.0);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a leading edge on the inlet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("leading edge of blade row R1") != std::string::npos);
+        CHECK(m.find("extend the channel upstream") != std::string::npos);
+    }
+    // A trace that does not cross the channel: its row and edge named
+    pb.rows[0].le_trace = straight(0.4, 1.2, 0.5, 1.5);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a trace outside the channel was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("blade row R1's leading edge: ") != std::string::npos);
+    }
+}

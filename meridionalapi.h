@@ -96,7 +96,12 @@ namespace yams::api
         /// way). When given, the edge's computing station follows the part of the
         /// trace between the hub and the shroud, and z_le / z_te are not used. A trace
         /// going beyond a wall is cut there; one stopping short of it (a tip gap) is
-        /// prolonged along its end's tangent.
+        /// prolonged along its end's tangent. The last row's trailing edge may lie on
+        /// the end of the channel, both its ends on the walls' ends within 1e-6 of the
+        /// outlet's length (a single impeller, its trailing edge at the channel's
+        /// exit): its station is then the outlet, with no outlet station given or one
+        /// of the same feet. A leading edge on the start of the channel is refused
+        /// (the inlet conditions are taken on the first station).
         std::optional<Curve2d> le_trace;
         std::optional<Curve2d> te_trace;
         // (the fields below came after the others: kept last, for designated
@@ -740,6 +745,51 @@ namespace yams::api
             return st;
         }
 
+        /// The station of an edge trace lying on the walls' starts (at_end false: the
+        /// inlet) or ends (at_end true: the outlet): both its ends there, within 1e-6
+        /// of the distance between them, its points sampled evenly along its length
+        /// from the hub. None if its ends are elsewhere.
+        inline std::optional<StationShape> end_station(const Curve2d &trace, const Wall &hub, const Wall &shroud, bool at_end,
+                                                       size_t n)
+        {
+            const double c_hub = at_end ? hub.c_end() : hub.c_begin(), c_shroud = at_end ? shroud.c_end() : shroud.c_begin();
+            const Vec2 h = hub.point(c_hub), sh = shroud.point(c_shroud);
+            const double tol = 1e-6 * std::hypot(sh[0] - h[0], sh[1] - h[1]);
+            auto [u1, u2] = trace.bounds();
+            const auto a = trace(u1), b = trace(u2);
+            auto near = [tol](const auto &p, const Vec2 &q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= tol; };
+            const bool forward = near(a, h) && near(b, sh), backward = near(b, h) && near(a, sh);
+            if (!forward && !backward)
+                return std::nullopt;
+            // the trace from the hub, its length
+            const size_t n_trace = 400;
+            std::vector<Vec2> pts(n_trace + 1);
+            std::vector<double> len(n_trace + 1, 0.);
+            for (size_t k = 0; k <= n_trace; k++)
+            {
+                const double u = forward ? u1 + (u2 - u1) * k / n_trace : u2 - (u2 - u1) * k / n_trace;
+                const auto p = trace(u);
+                pts[k] = {p[0], p[1]};
+                if (k > 0)
+                    len[k] = len[k - 1] + std::hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+            }
+            pts.front() = h;
+            pts.back() = sh;
+            StationShape st{c_hub, c_shroud, std::vector<Vec2>(n)};
+            size_t k = 0;
+            for (size_t j = 0; j < n; j++)
+            {
+                const double s = len[n_trace] * j / (n - 1), t = double(j) / (n - 1);
+                while (k + 1 < n_trace && len[k + 1] < s)
+                    k++;
+                const double dl = len[k + 1] - len[k];
+                const double w = dl > 0. ? std::clamp((s - len[k]) / dl, 0., 1.) : 0.;
+                for (int c = 0; c < 2; c++)
+                    st.dev[j][c] = pts[k][c] + w * (pts[k + 1][c] - pts[k][c]) - (h[c] + t * (sh[c] - h[c]));
+            }
+            return st;
+        }
+
         /// The station a fraction s of the way from a to b.
         inline StationShape blend(const StationShape &a, const StationShape &b, double s)
         {
@@ -880,14 +930,80 @@ namespace yams::api
         auto c_out = [&](const detail::Wall &w) { return by_z ? std::min(hub.z_end(), shroud.z_end()) : w.c_end(); };
         std::vector<detail::StationShape> hard{
             pb.inlet_station ? station(*pb.inlet_station) : detail::straight_station(c_in(hub), c_in(shroud), n_shape)};
+        // A row's edge: its trace's station, the inlet's or the outlet's when the
+        // trace lies on the walls' starts or ends (a single impeller whose trailing
+        // edge is the end of the channel), else the station of constant z. The
+        // errors name the row and the edge.
+        // which edges lie on the walls' starts (-1) or ends (1); the outlet merged
+        // with such an edge
+        std::vector<int> edge_on_end;
+        bool outlet_on_edge = false;
+        auto edge_station = [&](const BladeRow &row, bool te) -> detail::StationShape
+        {
+            const auto &trace = te ? row.te_trace : row.le_trace;
+            const std::string what = "yams: blade row " + row.name + "'s " + (te ? "trailing" : "leading") + " edge: ";
+            try
+            {
+                if (!trace)
+                    return detail::constant_z(hub, shroud, te ? row.z_te : row.z_le, n_shape);
+                for (bool at_end : {false, true})
+                    if (auto st = detail::end_station(*trace, hub, shroud, at_end, n_shape))
+                    {
+                        edge_on_end.back() = at_end ? 1 : -1;
+                        return *st;
+                    }
+                return detail::trace_station(*trace, hub, shroud, n_shape);
+            }
+            catch (const std::invalid_argument &e)
+            {
+                const std::string m = e.what();
+                throw std::invalid_argument(what + (m.starts_with("yams: ") ? m.substr(6) : m));
+            }
+        };
+        // the index in hard of each row's edges (2 r: leading, 2 r + 1: trailing)
+        std::vector<size_t> edge_hard;
         for (const auto &row : pb.rows)
         {
             if (!row.metal_angle)
                 throw std::invalid_argument("yams: blade row " + row.name + " has no metal angle");
-            hard.push_back(row.le_trace ? detail::trace_station(*row.le_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_le, n_shape));
-            hard.push_back(row.te_trace ? detail::trace_station(*row.te_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_te, n_shape));
+            for (bool te : {false, true})
+            {
+                edge_hard.push_back(hard.size());
+                edge_on_end.push_back(0);
+                hard.push_back(edge_station(row, te));
+            }
         }
         hard.push_back(pb.outlet_station ? station(*pb.outlet_station) : detail::straight_station(c_out(hub), c_out(shroud), n_shape));
+        // The first leading edge on the walls' starts, the last trailing edge on
+        // their ends: one station with the inlet (the outlet), the edge's shape, in
+        // place of the default one, or of the one given if its feet are the same
+        // (within 1e-9 of the walls' lengths)
+        if (!pb.rows.empty())
+        {
+            const double tol_hub = 1e-9 * (hub.c_end() - hub.c_begin()), tol_shroud = 1e-9 * (shroud.c_end() - shroud.c_begin());
+            auto same_feet = [&](const detail::StationShape &a, const detail::StationShape &b)
+            { return std::abs(a.c_hub - b.c_hub) <= tol_hub && std::abs(a.c_shroud - b.c_shroud) <= tol_shroud; };
+            if (edge_on_end.back() == 1)
+            {
+                if (pb.outlet_station && !same_feet(hard[hard.size() - 2], hard.back()))
+                    throw std::invalid_argument("yams: the trailing edge of blade row " + pb.rows.back().name +
+                                                " lies on the end of the channel, the outlet station given elsewhere: "
+                                                "give no outlet station (the edge's is the outlet), or extend the channel past the edge");
+                hard.pop_back();
+                outlet_on_edge = true;
+            }
+            // a leading edge on the inlet: the solver takes its inlet conditions
+            // on the first station, where the blade would already act
+            if (edge_on_end.front() == -1)
+                throw std::invalid_argument("yams: the leading edge of blade row " + pb.rows.front().name +
+                                            " lies on the start of the channel: extend the channel upstream of it");
+        }
+        // an edge on the wrong end of the channel
+        for (size_t e = 0; e < edge_on_end.size(); e++)
+            if ((edge_on_end[e] == 1 && e + 1 != edge_on_end.size()) || (edge_on_end[e] == -1 && e != 0))
+                throw std::invalid_argument("yams: the " + std::string(e % 2 ? "trailing" : "leading") + " edge of blade row " +
+                                            pb.rows[e / 2].name + " lies on the " + (edge_on_end[e] == 1 ? "end" : "start") +
+                                            " of the channel: only the last trailing edge can be on its end");
         // In order along the hub, the shroud and in between
         std::vector<std::vector<detail::Vec2>> hard_pts;
         for (const auto &st : hard)
@@ -952,7 +1068,10 @@ namespace yams::api
             for (size_t j = 0; j < nj; j++)
             {
                 const auto &p = pts[i][j * n_sub];
-                if (j > 0 && j + 1 < nj && !(hub.side(p) > 0. && shroud.side(p) < 0.))
+                // (an edge on the walls' ends is the channel's end itself: its points
+                // can lie on a wall's prolongation)
+                const bool end_edge = i + 1 == ni && outlet_on_edge;
+                if (j > 0 && j + 1 < nj && !end_edge && !(hub.side(p) > 0. && shroud.side(p) < 0.))
                     throw std::invalid_argument("yams: a computing station leaves the channel between the hub and the shroud (an edge leaning too much for the shape of the walls)");
                 g(i, j).x = p[0];
                 g(i, j).y = p[1];
@@ -967,8 +1086,8 @@ namespace yams::api
             const auto &row = pb.rows[r];
             BladeInfo<double> b;
             b.name = row.name;
-            b.i1 = static_cast<int>(i_hard[2 * r + 1]);
-            b.i2 = static_cast<int>(i_hard[2 * r + 2]);
+            b.i1 = static_cast<int>(i_hard[edge_hard[2 * r]]);
+            b.i2 = static_cast<int>(i_hard[edge_hard[2 * r + 1]]);
             b.is = (b.i1 + b.i2) / 2;
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
@@ -989,7 +1108,7 @@ namespace yams::api
                     // edges' radii at the walls (the radii of the edges' mean area)
                     auto rms = [](const std::vector<detail::Vec2> &st)
                     { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
-                    const double r1 = rms(hard_pts[2 * r + 1]), r2 = rms(hard_pts[2 * r + 2]);
+                    const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
                     const double z = double(row.blade_count + row.splitter_count);
                     if (!(r1 > 0. && r1 < r2))
                         throw std::invalid_argument("yams: blade row " + row.name +
