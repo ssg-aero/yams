@@ -1291,6 +1291,8 @@ TEST_CASE("meridionalapi.default_inlet_leaving_the_channel")
     pb.shroud = straight(0.5, 1.0, 1.5, 1.0);
     pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
     pb.inlet.vm_mean = 30.;
+    // (z increases along both walls: by the arc lengths on request)
+    pb.options.station_spacing = yams::api::StationSpacing::ArcLength;
     try
     {
         yams::api::make_case(pb);
@@ -1779,4 +1781,40 @@ TEST_CASE("meridionalapi.edges_by_feet")
             CHECK(gb(i, j).x == doctest::Approx(ga(i, j).x).epsilon(1e-9));
             CHECK(gb(i, j).y == doctest::Approx(ga(i, j).y).epsilon(1e-9));
         }
+}
+
+TEST_CASE("meridionalapi.station_spacing_modes")
+{
+    // Rotor 37 with its inlet and outlet given by their feet at the walls' starts
+    // and ends: spread by z as without them (StationSpacing::Auto), the same run to
+    // the bit; by the arc lengths on request, a different grid.
+    auto pb = yams::tests::rotor37();
+    const auto ref = yams::api::solve(pb);
+    REQUIRE(ref.status == yams::api::Status::Converged);
+    auto pf = pb;
+    pf.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pf.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    const auto feet = yams::api::solve(pf);
+    REQUIRE(feet.status == yams::api::Status::Converged);
+    CHECK(feet.iterations == ref.iterations);
+    const auto &ga = *ref.solver_case.gi->g, &gb = *feet.solver_case.gi->g;
+    REQUIRE(ga.nRows() == gb.nRows());
+    bool same = true;
+    for (size_t i = 0; i < ga.nRows(); i++)
+        for (size_t j = 0; j < ga.nCols(); j++)
+            same = same && ga(i, j).x == gb(i, j).x && ga(i, j).y == gb(i, j).y && ga(i, j).Vm == gb(i, j).Vm;
+    CHECK(same);
+
+    pf.options.station_spacing = yams::api::StationSpacing::ArcLength;
+    const auto arc = yams::api::make_case(pf);
+    const auto &gc = *arc.gi->g;
+    double moved = 0.;
+    for (size_t i = 0; i < gc.nRows(); i++)
+        moved = std::max(moved, std::abs(gc(i, 0).x - ga(i, 0).x));
+    CHECK(moved > 0.);
+
+    // by z on walls along which z does not increase: refused
+    auto pr = radial_diffuser();
+    pr.options.station_spacing = yams::api::StationSpacing::Z;
+    CHECK_THROWS_AS(yams::api::make_case(pr), std::invalid_argument);
 }

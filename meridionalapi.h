@@ -159,6 +159,26 @@ namespace yams::api
     /// blade-to-blade solver.
     using Gas = PerfectGas<double>;
 
+    /// How the stations are spread along the walls (Options::station_spacing).
+    enum class StationSpacing
+    {
+        /// By z when z increases along both walls (given inlet or outlet stations
+        /// or not), else by the arc lengths
+        Auto,
+        /// By z: inlet and outlet of constant z at the walls' common z range by
+        /// default, stations in between spread along z. Needs z increasing along both
+        /// walls.
+        Z,
+        /// By the walls' arc lengths: inlet and outlet between the walls' ends by
+        /// default, stations in between spread along their mean arc length. Any
+        /// channel. Take it for a centrifugal impeller whose walls end radial with z
+        /// still increasing (Auto would spread its stations by z, crowding them where
+        /// the walls turn radial): on Turbo Blade Forge's template not prolonged,
+        /// the least cos(phi + gamma) 0.88 instead of 0.70, 495 iterations instead
+        /// of 699.
+        ArcLength,
+    };
+
     struct Options
     {
         size_t n_streams{11};       ///< stream lines from hub to shroud (>= 3)
@@ -210,6 +230,10 @@ namespace yams::api
         /// are not where Vm falls as 1 / r: on a radial diffuser, Vm r is wrong by
         /// 4.9 % at cos(phi + gamma) = 0.894 and by 9.4 % at 0.707.
         double warn_crossing_cos{0.9};
+        /// How the stations are spread along the walls (StationSpacing): by z by
+        /// default when z increases along both walls, whether the inlet and outlet
+        /// stations are given or not.
+        StationSpacing station_spacing{StationSpacing::Auto};
     };
 
     using yams::default_relax_constant;
@@ -223,14 +247,15 @@ namespace yams::api
      * (above it in an axial channel, at smaller z in the radial part of a centrifugal
      * impeller). The blade rows are given in order from the inlet to the outlet.
      *
-     * When z increases along both walls and neither the inlet nor the outlet station is
-     * given, the stations are placed by z, as the API always did: inlet and outlet of
-     * constant z at the walls' common z range, stations in between spread along z.
-     * Otherwise (an axial, mixed or radial channel, z constant or decreasing along
-     * the walls), the stations are placed along the walls' arc lengths: inlet and
-     * outlet by default between the walls' ends, stations in between spread along the
-     * mean arc length of the walls; a row edge without a trace (z_le, z_te) is then
-     * the station of constant z, which each wall must reach once.
+     * When z increases along both walls, the stations are placed by z
+     * (Options::station_spacing, Auto), as the API always did: inlet and outlet of
+     * constant z at the walls' common z range unless given, stations in between
+     * spread along z. Otherwise (a radial channel, z constant or decreasing along the
+     * walls), or with StationSpacing::ArcLength, they are placed along the walls' arc
+     * lengths: inlet and outlet by default between the walls' ends, stations in
+     * between spread along the mean arc length of the walls; a row edge without a
+     * trace or feet (z_le, z_te) is then the station of constant z, which each wall
+     * must reach once.
      *
      * Oblique stations: the solver does not integrate the radial equilibrium's terms
      * in the meridional gradient of Vm (sin(phi + gamma) d(Vm^2 / 2) / dm, and those
@@ -914,11 +939,13 @@ namespace yams::api
         // (about a hundred intervals): the grid points are every n_sub-th of them.
         const size_t n_sub = (100 + nj - 2) / (nj - 1);
         const size_t n_shape = (nj - 1) * n_sub + 1;
-        // The walls followed by z, as the API always did, for a channel of
-        // z increasing along both walls whose inlet and outlet are not given;
-        // else by their arc lengths.
-        const bool by_z = !pb.inlet_station && !pb.outlet_station &&
-                          detail::z_increasing(pb.hub) && detail::z_increasing(pb.shroud);
+        // The walls followed by z, as the API always did, for a channel of z
+        // increasing along both walls (StationSpacing::Auto, whether its inlet and
+        // outlet are given or not); else by their arc lengths.
+        const bool z_up = detail::z_increasing(pb.hub) && detail::z_increasing(pb.shroud);
+        if (opt.station_spacing == StationSpacing::Z && !z_up)
+            throw std::invalid_argument("yams: stations spread by z (StationSpacing::Z) need z increasing along both walls");
+        const bool by_z = opt.station_spacing != StationSpacing::ArcLength && z_up;
         const auto coord = by_z ? detail::WallCoord::Z : detail::WallCoord::ArcLength;
         const detail::Wall hub{pb.hub, "hub", coord}, shroud{pb.shroud, "shroud", coord};
         if (!by_z)
