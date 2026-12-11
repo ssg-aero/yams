@@ -68,6 +68,10 @@ namespace yams
         /// 50 and 35 m/s). Sized by curvature_solver; left empty, not filled.
         std::vector<unsigned char> vm_floor;
         std::function<T(T)> KD = [](T m_rel){return T{};};
+        /// The least cos(phi + gamma) the flow may cross a station at, checked at
+        /// every iteration once the stream lines have moved (SolverDivergence under
+        /// it; at 0, only a flow along or back across a station is stopped)
+        T min_crossing_cos = 0.;
     };
 
     enum class MeridionalBladeMode
@@ -101,10 +105,9 @@ namespace yams
         std::function<T(T)> max_cam_pos;
         std::function<T(T)> max_thickness;
         bool compute_dev{false};
-        /// Slip factor sigma(l, r1, r2) at the trailing edge (DIRECT mode), l the
-        /// relative span, r1 and r2 the stream line's radii at the leading and
-        /// trailing edges: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
-        std::function<T(T, T, T)> slip;
+        /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
+        /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
+        std::function<T(T)> slip;
     };
 
     enum class MeridionalBC

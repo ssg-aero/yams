@@ -367,15 +367,18 @@ namespace yams
                 }
                 g(i, j).bet = g(i, j).k + dev; 
                 // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
-                // with the Vm2 of the previous iteration, its deviation from k2 taken
-                // through the row as the deviation above
+                // with the Vm2 of the previous iteration (exact at convergence), its
+                // deviation from k2 taken through the row as the deviation above (the
+                // loading inside the row changes, not the exit). Capped at 80 deg as
+                // the leading edge's angle: where Vm2 is so low that the cap holds
+                // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
                 if (bld && bld->slip)
                 {
                     const auto &te = g(i2, j);
                     if (te.Vm > 0.)
                     {
-                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l, g(i1, j).y, te.y);
-                        const T bet2 = atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm);
+                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
+                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm));
                         g(i, j).bet += w * (bet2 - te.k);
                     }
                 }
@@ -1129,6 +1132,14 @@ namespace yams
             solver_case.log.delta_pos_moy.push_back(delta_pos_moy);
             // update metrics
             compute_grid_metrics(g,g_metrics,f_m,f_l,gi.curvature,gi.curvature_blend);// TODO run in // 
+            // the flow still crosses every station, on the same side, the stream lines
+            // having moved
+            for (size_t i{}; i < ni; i++)
+                for (size_t j{}; j < nj; j++)
+                    if (!(g(i, j).cgp > 0. && g(i, j).cgp >= gi.min_crossing_cos))
+                        throw SolverDivergence("the flow crosses station " + std::to_string(i) + " at stream line " + std::to_string(j) +
+                                               " at cos(phi + gamma) = " + std::to_string(g(i, j).cgp) + ", under " +
+                                               std::to_string(gi.min_crossing_cos) + " (GridInfo::min_crossing_cos)");
             // update convergence criteria
             converged = delta_pos_moy < tol_pos;
             count_geom++;

@@ -77,7 +77,11 @@ namespace yams
                 dzqdm = D1_O2_i(g, i, j, fz, fm);
                 g(i,j).phi = atan2(drqdm, dzqdm); // Stream line angle
                 // continuous along the stream line: no 2 pi jump where it crosses
-                // +-180 deg (a return channel), the curvature being its derivative
+                // +-180 deg (a return channel), the curvature being its derivative in
+                // m. Unwrapped stream line by stream line, from its first station: two
+                // neighbouring stream lines may differ by 2 pi when their first angles
+                // are on either side of +-180 deg, which nothing sees (no derivative
+                // of phi along the stations; cos and sin are periodic).
                 if (i > 0)
                 {
                     const T prev = g(i - 1, j).phi;

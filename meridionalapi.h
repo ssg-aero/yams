@@ -40,37 +40,41 @@ namespace yams::api
 {
     using Curve2d = gbs::BSCurve<double, 2>;
 
-    /// Blade row: its edges at constant z, or along their meridional traces
     /// The slip at a row's trailing edge (an impeller's flow leaving under its metal
     /// angle): Vu2 = sigma U2 + Vm2 tan(kappa2), with U2 = omega r2 and kappa2 the
-    /// metal angle at the trailing edge. Applied through the row as its deviation is,
-    /// from nothing at the leading edge to all of it at the trailing edge.
+    /// metal angle at the trailing edge (BladeInfo::slip has the solver's side).
     struct Slip
     {
-        /// sigma(l), l in [0, 1] from hub to shroud; when not given, Wiesner's model
-        /// (wiesner_slip), a model for radial impellers
+        /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
+        /// Wiesner's model (wiesner_slip), for centrifugal impellers only
         std::function<double(double)> factor;
     };
 
     /// Wiesner's slip factor (1967): sigma = 1 - sqrt(cos kappa2) / Z^0.7, kappa2 the
     /// trailing edge's metal angle from the meridional direction, Z the blade count.
-    /// Corrected for the radius ratio r1 / r2 of the stream line's leading and
-    /// trailing edges when over eps = exp(-8.16 cos kappa2 / Z):
-    /// sigma (1 - ((r1 / r2 - eps) / (1 - eps))^3).
-    /// A model of radial impellers: near r1 / r2 = 1 (an axial rotor) the
-    /// correction takes sigma to 0.
+    /// Corrected for the impeller's radius ratio r1 / r2 when over
+    /// eps = exp(-8.16 cos kappa2 / Z): sigma (1 - ((r1 / r2 - eps) / (1 - eps))^3).
+    /// r1 and r2 are one pair per impeller, as Wiesner's (make_case takes the
+    /// root mean squares of the edges' radii at the walls).
+    /// A model of centrifugal impellers: r2 > r1, else the correction takes sigma
+    /// to 0 (an axial rotor) or below (a centripetal one). The result is in [0, 1].
+    /// @throw std::invalid_argument unless 0 < r1 < r2 and z >= 1
     inline double wiesner_slip(double kappa2, double z, double r1, double r2)
     {
-        const double c = std::cos(kappa2);
-        const double sigma = 1. - std::sqrt(std::max(c, 0.)) / std::pow(z, 0.7);
+        if (!(r1 > 0. && r1 < r2) || !(z >= 1.))
+            throw std::invalid_argument("yams: Wiesner's slip is a model of centrifugal impellers (0 < r1 < r2, at least one blade): give the slip factor instead");
+        const double c = std::clamp(std::cos(kappa2), 0., 1.);
+        const double sigma = 1. - std::sqrt(c) / std::pow(z, 0.7);
         const double eps = std::exp(-8.16 * c / z);
-        const double ratio = r2 > 0. ? r1 / r2 : 1.;
+        const double ratio = r1 / r2;
         if (ratio <= eps)
-            return sigma;
+            return std::clamp(sigma, 0., 1.);
+        // eps < ratio < 1: x in ]0, 1[, even when eps tends to 1 (kappa2 to 90 deg)
         const double x = (ratio - eps) / (1. - eps);
-        return sigma * (1. - x * x * x);
+        return std::clamp(sigma * (1. - x * x * x), 0., 1.);
     }
 
+    /// Blade row: its edges at constant z, or along their meridional traces
     struct BladeRow
     {
         std::string name;
@@ -936,11 +940,28 @@ namespace yams::api
             if (row.slip)
             {
                 if (row.slip->factor)
-                    b.slip = [f = row.slip->factor](double l, double, double) { return f(l); };
+                {
+                    for (size_t d = 0; d <= 20; d++)
+                    {
+                        const double sigma = row.slip->factor(d / 20.);
+                        if (!(sigma >= 0. && sigma <= 1.))
+                            throw std::invalid_argument("yams: blade row " + row.name + "'s slip factor is not in [0, 1]");
+                    }
+                    b.slip = row.slip->factor;
+                }
                 else
                 {
+                    // one radius ratio for the row, from the root mean squares of its
+                    // edges' radii at the walls (the radii of the edges' mean area)
+                    auto rms = [](const std::vector<detail::Vec2> &st)
+                    { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
+                    const double r1 = rms(hard_pts[2 * r + 1]), r2 = rms(hard_pts[2 * r + 2]);
                     const double z = double(row.blade_count + row.splitter_count);
-                    b.slip = [k = row.metal_angle, z](double l, double r1, double r2)
+                    if (!(r1 > 0. && r1 < r2))
+                        throw std::invalid_argument("yams: blade row " + row.name +
+                                                    " is not centrifugal (r1 = " + std::to_string(r1) + ", r2 = " + std::to_string(r2) +
+                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor instead");
+                    b.slip = [k = row.metal_angle, z, r1, r2](double l)
                     { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
                 }
             }
@@ -1014,6 +1035,7 @@ namespace yams::api
         sc.gi->RF_B = relax_constant;
         sc.gi->curvature = opt.curvature;
         sc.gi->curvature_blend = opt.curvature_blend;
+        sc.gi->min_crossing_cos = opt.min_crossing_cos;
         // the density follows the flow from the first iteration: held until the
         // stream lines settle (the solver's default), a run that stalls before
         // that never converges (a flow near choke downstream of a rotor)

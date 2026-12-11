@@ -142,6 +142,11 @@ en fin de struct.
   bit à bit** : vérifié sur Rotor 37 (grille et solution), sur un moyeu bossu avec une
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux.
+- **Un cas accepté aujourd'hui peut devenir refusé :** un cas axial dont un bord est
+  très couché le long de l'écoulement, sous `Options::min_crossing_cos` (§ 2.7). Le
+  refus a lieu dans `make_case` sur la grille initiale, ou en `Status::Diverged`
+  pendant les itérations. Rotor 37 et tous les tests existants passent ; le seuil se
+  baisse au besoin.
 - **Un cas refusé aujourd'hui deviendra accepté :** une trace de bord qui ne croise pas
   le canal en z mais le croise géométriquement (il faut alors une entrée ou une sortie
   par ses pieds, ou des carters non monotones en z).
@@ -167,14 +172,21 @@ en fin de struct.
   couper les traces, à orienter une trace et à vérifier que les stations restent dans
   le canal.
 
-### 2.7 Conditions géométriques contrôlées dans `make_case`
+### 2.7 Conditions géométriques contrôlées dans `make_case` et pendant le calcul
 
 - **L'écoulement traverse les stations : cos(φ + γ) ≥ `Options::min_crossing_cos`
   (0,3 par défaut, soit 72,5° d'obliquité au plus).**
-  - Contrôlé sur la grille initiale, en chaque nœud. φ suit les lignes de la grille,
-    γ suit les stations.
+  - Contrôlé en chaque nœud. φ suit les lignes de la grille, γ suit les stations.
   - Sous le seuil, le débit (en cos(φ + γ)) et la relocalisation des lignes de courant
-    sont mal conditionnés. Le cas est **refusé**, avec la station, la ligne et la valeur.
+    sont mal conditionnés.
+    - Sur la grille initiale, le cas est **refusé** (`invalid_argument`), avec la
+      station, la ligne et la valeur.
+    - Pendant les itérations, les lignes de courant bougent : le contrôle est refait
+      après chaque mise à jour des métriques (`GridInfo::min_crossing_cos`, recopié
+      depuis l'option). En dessous, le calcul s'arrête en `SolverDivergence`, donc en
+      `Status::Diverged` avec le même message.
+    - Hors de l'API, `GridInfo::min_crossing_cos` vaut 0 : seul un écoulement le
+      long d'une station ou qui la retraverse à rebours (cos ≤ 0) arrête le calcul.
   - Le coude à 90° du centrifuge le passe (cos(φ + γ) > 0,5 partout), et un test le
     couvre. Un bord très couché le long de l'écoulement est refusé (test, cos = 0,27).
   - Rotor 37 le passe, et sa grille reste identique au bit près. Seul le test de
@@ -188,6 +200,13 @@ en fin de struct.
   - Les termes en sin φ, cos γ et cos(φ + γ) ne changent pas (fonctions périodiques).
   - Les canaux axiaux restent identiques : leur φ est dans ]−90°, 90°[ et n'est pas
     déroulé.
+  - Le déroulement se fait ligne par ligne, depuis la première station. Deux lignes
+    voisines peuvent donc différer de 2π si leurs premiers angles sont de part et
+    d'autre de ±180°. C'est sans effet : rien ne dérive φ le long des stations.
+  - `streamtube.h` recalcule son propre φ par atan2, sans le dérouler. C'est sans effet
+    pour l'aube-à-aube, qui n'en prend que le cosinus et le sinus.
+  - Test : demi-tour sur des arcs concentriques. φ va de 90° à 270° sans saut, et la
+    courbure vaut 1/R aux parois à 2 % près.
 
 ### 2.8 Glissement en sortie de rangée (aube équivalente)
 
@@ -199,9 +218,11 @@ sortie » serait vrai par construction. Le glissement entre donc dans le périm�
 /// The slip at a row's trailing edge: Vu2 = sigma U2 + Vm2 tan(kappa2)
 struct Slip
 {
-    /// sigma(l), l in [0, 1] from hub to shroud; when not given, Wiesner's model
+    /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
+    /// Wiesner's model (wiesner_slip), for centrifugal impellers only
     std::function<double(double)> factor;
 };
+double wiesner_slip(double kappa2, double z, double r1, double r2);
 struct BladeRow
 {
     ...                              // the fields of today, unchanged
@@ -212,24 +233,46 @@ struct BladeRow
 };
 ```
 
-- **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ l'angle métal au BF mesuré depuis la
-  direction méridienne, Z = `blade_count` + `splitter_count`.
+- **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ = |`metal_angle(1, l)`| l'angle métal au
+  BF mesuré depuis la direction méridienne, Z = `blade_count` + `splitter_count`.
   - Correction du rapport des rayons : si r₁/r₂ > ε = exp(−8,16 cos κ₂ / Z), alors
     σ = σ_W·[1 − ((r₁/r₂ − ε)/(1 − ε))³].
-  - r₁ et r₂ sont les rayons de la ligne de courant au BA et au BF, à l'itération
-    courante.
+  - **Un seul r₁/r₂ par rangée**, comme chez Wiesner : r₁ et r₂ sont les rayons
+    moyens quadratiques des bords, √((r_moyeu² + r_carter²)/2), pris aux pieds des
+    stations du BA et du BF, fixes pendant le calcul. Par ligne de courant, r₁/r₂
+    serait grand au carter : la correction y ferait chuter σ (0,826 contre 0,837 sur
+    le cas centrifuge), une variation en hauteur que le modèle ne décrit pas.
+  - **Domaine : roues centrifuges, 0 < r₁ < r₂.** Sinon, la correction donne σ = 0
+    (rangée axiale, r₁ = r₂) ou σ < 0 (centripète), le travail dû à U perdu ou
+    inversé. `make_case` **refuse** donc Wiesner sur une telle rangée
+    (`invalid_argument`, « not centrifugal »). Il ne retombe pas sur σ_W sans
+    correction : sur une rangée axiale, le glissement relève de la déviation (`dev`),
+    et un σ_W silencieux (≈ 0,85 à Z = 12) y serait faux. Un facteur donné reste
+    possible sur toute rangée.
+  - Pour r₁ < r₂ et ε < r₁/r₂, le terme (r₁/r₂ − ε)/(1 − ε) est dans ]0, 1[, même
+    quand ε → 1 (κ₂ → 90°). σ est de plus borné à [0, 1].
+  - Un facteur donné hors de [0, 1] (vérifié en 21 points de l) est refusé.
 - **Application.** Le glissement est un écart d'angle au BF, réparti dans la rangée
   de 0 au BA à 1 au BF, comme la déviation de `BladeInfo::dev`.
   - Au BF : tan β₂ = tan κ₂ − (1 − σ)·U₂/Vm₂, d'où Vu₂ = σU₂ + Vm₂ tan κ₂.
   - Dans la rangée : β = κ + w·(β₂ − κ₂), où w est la fraction de m entre le BA et
-    le BF.
+    le BF. La rampe change la répartition de la charge dans la roue, pas la sortie.
   - Vm₂ est celui de l'itération précédente (retardé, comme la corrélation de
     déviation existante). Vu₂ est exact à convergence.
   - Une première forme, tan β = tan κ − w·(1 − σ)·ωr/Vm avec le Vm local, a été
     écartée. Le terme en 1/Vm, grand en pied au milieu du coude (Vm ≈ 30 m/s), fait
     osciller la solution : à σ = 0,85, le cas ne converge plus en 3000 itérations.
     L'écart pris au BF converge en ~270 itérations, comme sans glissement.
-  - Dans le solveur, c'est `BladeInfo::slip(l, r₁, r₂)` → σ.
+  - **Plancher de Vm et plafond d'angle.** Seul Vm₂, au BF, entre dans β₂ : les
+    points au plancher de Vm au milieu du coude n'y jouent pas. β₂ est plafonné à 80°
+    (`cap_angle`, comme au BA). Le plafond ne tient que si Vm₂ < (1 − σ)·U₂/(tan 80° +
+    tan κ₂), soit ≈ 13 m/s sur le cas centrifuge ; Vu₂ y dépasse alors σU₂ +
+    Vm₂ tan κ₂. Sur les cas de test, il n'est jamais atteint (|β| ≤ 72°).
+  - Au point nominal en compressible, la roue sans glissement finit en
+    `FlowReversal` (§ 5 bis). Avec Wiesner, elle travaille moins, n'a plus de point
+    au plancher et converge (test).
+  - Dans le solveur, c'est `BladeInfo::slip(l)` → σ (une `std::function`, vide sans
+    glissement).
 - **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
   agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
   équivalente) pourra venir plus tard par `BladeInfo::tb`.
@@ -266,12 +309,15 @@ struct BladeRow
    - Sans glissement, on vérifie la convergence, le débit et r·Vu conservé dans le
      diffuseur. Le travail d'Euler y est cohérent avec l'angle métal *par construction* :
      ce n'est pas un critère.
-   - Avec glissement (Wiesner), on vérifie :
-     - au BF, Vu₂ = σU₂ + Vm₂ tan κ₂ avec le σ de Wiesner sur chaque ligne de courant ;
-     - le travail plus faible que sans glissement, dans le rapport attendu (≈ σ en
-       ordre de grandeur) ;
-     - avec 12 splitters (Z = 24), un σ plus grand et un travail compris entre les deux.
-     C'est l'effet du splitter.
+   - Avec glissement, on vérifie (tests `slip`, `slip_compressible_design_point`,
+     `slip_domain`) :
+     - au BF, Vu₂ = σU₂ + Vm₂ tan κ₂ sur chaque ligne de courant, pour un facteur
+       donné variable en hauteur et pour Wiesner (à 1e-4) ;
+     - le travail d'Euler ΔH = ω(r₂Vu₂ − r₁Vu₁) ligne par ligne, la rothalpie
+       conservée ;
+     - les inégalités strictes, ligne par ligne : travail(Z = 12) < travail(Z = 12 +
+       12 splitters) < travail(sans glissement). C'est l'effet du splitter ;
+     - le refus de Wiesner sur une rangée axiale, et σ dans [0, 1] sur tout le domaine.
 4. **Aube-à-aube** sur une ligne de courant de ce cas, dans la partie radiale de la roue :
    la condition de Kutta, le débit, et des angles cohérents avec le calcul méridien.
 5. **Non-régression :** tous les tests actuels (axiaux, Rotor 37) inchangés.
@@ -344,11 +390,13 @@ Chaque étape est un commit de `feat/radial-channel`.
   | Cas | σ (moyeu, milieu, carter) | Travail (J/kg) |
   |---|---|---|
   | sans glissement | 1 | 136 600 |
-  | Wiesner, Z = 12 | 0,837, 0,837, 0,826 | 107 700 (−21 %) |
+  | Wiesner, Z = 12 | 0,837 | 107 700 (−21 %) |
   | Wiesner, Z = 12 + 12 splitters | 0,899 | 118 900 (−13 %) |
 
-  - Au carter, r₁/r₂ = 0,66 dépasse ε : la correction du rapport des rayons
-    s'applique.
+  - Avec un r₁/r₂ unique (0,50, sous ε = 0,56), la correction ne s'applique pas sur
+    cette roue : σ est uniforme en hauteur.
+  - Au point nominal en compressible, le calcul avec Wiesner converge, sans point au
+    plancher (il finit en `FlowReversal` sans glissement).
   - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge en ~270
     itérations dans les trois cas.
 - **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`

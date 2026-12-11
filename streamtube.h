@@ -189,6 +189,8 @@ namespace yams::api
         {
             auto &st = tube.stations[i];
             const auto d = tube.mean(st.m, 1);
+            // in ]-pi, pi], not unwrapped as compute_angles does: the blade-to-blade
+            // solver takes only its cosine and sine
             st.phi = std::atan2(d[1], d[0]);
             const auto n = std::hypot(d[0], d[1]);
             const std::array<double, 2> w{p_up[i][0] - p_low[i][0], p_up[i][1] - p_low[i][1]};

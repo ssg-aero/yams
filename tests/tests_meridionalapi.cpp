@@ -1413,27 +1413,107 @@ TEST_CASE("meridionalapi.slip")
         }
     }
 
-    // Wiesner's
+    // Wiesner's, one radius ratio for the impeller: the root mean squares of the
+    // edges' radii at the walls
     const auto wiesner = solve(yams::api::Slip{}, 0);
     const auto wiesner_split = solve(yams::api::Slip{}, 12);
     const auto w0 = work(none), w1 = work(wiesner), w2 = work(wiesner_split);
     const auto s1 = sigma(wiesner), s2 = sigma(wiesner_split);
+    for (const auto *res : {&none, &given, &wiesner, &wiesner_split})
     {
-        const auto &g = *wiesner.solver_case.gi->g;
-        const auto [i_le, i_te] = wiesner.rows[0];
-        for (size_t j = 0; j < g.nCols(); j++)
+        const auto &g = *res->solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res->rows[0];
+        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        const double r1 = rms(i_le), r2 = rms(i_te);
+        REQUIRE(r2 == doctest::Approx(centrifugal_r2));
+        for (size_t j = 0; j < nj; j++)
         {
             CAPTURE(j);
-            const auto &out = g(i_te, j);
+            const auto &in = g(i_le - 1, j), &out = g(i_te, j);
             REQUIRE(out.y == doctest::Approx(centrifugal_r2));
-            CHECK(s1[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 12., g(i_le, j).y, out.y)).epsilon(1e-4));
-            // about 0.85 for 12 blades backswept at 30 deg
-            CHECK(s1[j] > 0.8);
-            CHECK(s1[j] < 0.9);
-            // more blades, less slip; the work between
-            CHECK(s2[j] > s1[j]);
-            CHECK(w1[j] < w2[j]);
-            CHECK(w2[j] < w0[j]);
+            // Euler's work on each stream line (rothalpy conserved)
+            CHECK(out.H - in.H == doctest::Approx(omega * (out.y * out.Vu - in.y * in.Vu)).epsilon(1e-9));
+            CHECK(out.I == doctest::Approx(in.I).epsilon(1e-12));
+            if (res == &wiesner)
+                CHECK(s1[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 12., r1, r2)).epsilon(1e-4));
+            if (res == &wiesner_split)
+                CHECK(s2[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 24., r1, r2)).epsilon(1e-4));
         }
     }
+    for (size_t j = 0; j < s1.size(); j++)
+    {
+        CAPTURE(j);
+        // about 0.85 for 12 blades backswept at 30 deg
+        CHECK(s1[j] > 0.8);
+        CHECK(s1[j] < 0.9);
+        // more blades, less slip: work(Z = 12) < work(Z = 24) < work(no slip)
+        CHECK(s2[j] > s1[j]);
+        CHECK(w1[j] < w2[j]);
+        CHECK(w2[j] < w0[j]);
+    }
+}
+
+TEST_CASE("meridionalapi.slip_compressible_design_point")
+{
+    // At the design point, compressible, the impeller without slip ends with points
+    // at the Vm floor in the bend, at the hub (FlowReversal). With Wiesner's slip it
+    // works less and converges, Vu2 = sigma U2 + Vm2 tan(kappa2) at the trailing edge.
+    auto pb = yams::tests::centrifugal_problem();
+    pb.rows[0].rpm = 80000.;
+    pb.inlet.vm_mean = 85.;
+    pb.options.compressible = true;
+    REQUIRE(yams::api::solve(pb).status == yams::api::Status::FlowReversal);
+    pb.rows[0].slip = yams::api::Slip{};
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = res.rows[0];
+    auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+    const double omega = 80000. * std::numbers::pi / 30.;
+    for (size_t j = 0; j < nj; j++)
+    {
+        const auto &p = g(i_te, j);
+        const double sigma = yams::api::wiesner_slip(std::abs(p.k), 12., rms(i_le), rms(i_te));
+        CHECK(p.Vu == doctest::Approx(sigma * omega * p.y + p.Vm * std::tan(p.k)).epsilon(1e-4));
+    }
+}
+
+TEST_CASE("meridionalapi.slip_domain")
+{
+    // Wiesner's model is for centrifugal impellers (r2 > r1): refused on an axial
+    // rotor, whose slip factor must be given; sigma stays in [0, 1].
+    auto pb = annulus_rotor();
+    pb.rows[0].slip = yams::api::Slip{};
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Wiesner's slip accepted on an axial rotor");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("not centrifugal") != std::string::npos);
+    }
+    pb.rows[0].slip = yams::api::Slip{[](double) { return 0.95; }};
+    REQUIRE(yams::api::solve(pb).status == yams::api::Status::Converged);
+    // a given factor outside [0, 1]
+    pb.rows[0].slip = yams::api::Slip{[](double l) { return 0.9 + 0.2 * l; }};
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+
+    using yams::api::wiesner_slip;
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 12., 0.05, 0.05), std::invalid_argument); // axial
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 12., 0.06, 0.05), std::invalid_argument); // centripetal
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 0., 0.02, 0.05), std::invalid_argument);
+    constexpr double pi = std::numbers::pi;
+    for (double kappa : {0., 0.5, 1., 1.4, pi / 2, 1.6})
+        for (double z : {1., 3., 12., 40.})
+            for (double ratio : {0.1, 0.5, 0.8, 0.95, 0.999})
+            {
+                const double s = wiesner_slip(kappa, z, ratio * 0.05, 0.05);
+                CHECK(s >= 0.);
+                CHECK(s <= 1.);
+            }
+    // radial blades (kappa2 = 0), 12 of them, no correction at r1 / r2 = 0.4
+    CHECK(wiesner_slip(0., 12., 0.02, 0.05) == doctest::Approx(1. - 1. / std::pow(12., 0.7)));
 }
