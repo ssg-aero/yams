@@ -161,8 +161,15 @@ en fin de struct.
   C'est le gabarit centrifuge de tbf non prolongé, carters arrêtés à R2 sur le BF.
   Une sortie donnée ailleurs est refusée, avec un message qui nomme la rangée.
 - **Un BA sur le début du canal** est refusé (message nommant la rangée et le
-  remède) : le solveur prend ses conditions d'entrée sur la première station, où
-  l'aube agirait déjà (essai : divergence en 18 itérations).
+  remède). La station du BA a besoin d'une station amont : sa rothalpie et son r·Vu
+  viennent de i1 − 1 (`eq_massflow_blade_direct`). Avec i1 = 0, c'est une lecture
+  hors de la grille (`g(-1, j)`), un comportement indéfini ; l'essai, avant le refus,
+  divergeait en 18 itérations. `curvature_solver` refuse aussi i1 < 1, pour les
+  appelants qui construisent `SolverCase` sans l'API.
+- **Tolérance des bords sur les fins du canal :** 1e-4 de la longueur de la sortie
+  (`detail::end_station_tolerance`, 0,5 µm sur le gabarit centrifuge). Une station
+  hors d'ordre est nommée, avec le remède quand c'est la sortie ou l'entrée. Une
+  `Station` donnée par une forme (`shape`) est traitée comme une trace.
 - Les erreurs d'une trace nomment sa rangée et son bord (« blade row X's trailing
   edge: … »).
 

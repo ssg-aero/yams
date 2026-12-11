@@ -120,7 +120,7 @@ namespace yams::api
         /// trace between the hub and the shroud, and z_le / z_te are not used. A trace
         /// going beyond a wall is cut there; one stopping short of it (a tip gap) is
         /// prolonged along its end's tangent. The last row's trailing edge may lie on
-        /// the end of the channel, both its ends on the walls' ends within 1e-6 of the
+        /// the end of the channel, both its ends on the walls' ends within 1e-4 of the
         /// outlet's length (a single impeller, its trailing edge at the channel's
         /// exit): its station is then the outlet, with no outlet station given or one
         /// of the same feet. A leading edge on the start of the channel is refused
@@ -787,16 +787,21 @@ namespace yams::api
             return st;
         }
 
+        /// An edge trace's ends are on the walls' ends within this fraction of the
+        /// distance between the walls' ends (5e-7 m on Turbo Blade Forge's
+        /// centrifugal template: a trace from a numerical intersection is there).
+        inline constexpr double end_station_tolerance = 1e-4;
+
         /// The station of an edge trace lying on the walls' starts (at_end false: the
-        /// inlet) or ends (at_end true: the outlet): both its ends there, within 1e-6
-        /// of the distance between them, its points sampled evenly along its length
+        /// inlet) or ends (at_end true: the outlet): both its ends there, within
+        /// end_station_tolerance of the distance between them, its points sampled evenly along its length
         /// from the hub. None if its ends are elsewhere.
         inline std::optional<StationShape> end_station(const Curve2d &trace, const Wall &hub, const Wall &shroud, bool at_end,
                                                        size_t n)
         {
             const double c_hub = at_end ? hub.c_end() : hub.c_begin(), c_shroud = at_end ? shroud.c_end() : shroud.c_begin();
             const Vec2 h = hub.point(c_hub), sh = shroud.point(c_shroud);
-            const double tol = 1e-6 * std::hypot(sh[0] - h[0], sh[1] - h[1]);
+            const double tol = end_station_tolerance * std::hypot(sh[0] - h[0], sh[1] - h[1]);
             auto [u1, u2] = trace.bounds();
             const auto a = trace(u1), b = trace(u2);
             auto near = [tol](const auto &p, const Vec2 &q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= tol; };
@@ -847,7 +852,11 @@ namespace yams::api
         {
             const Vec2 h = hub.point(st.c_hub), s = shroud.point(st.c_shroud);
             if (hub.mode() == WallCoord::Z && !(s[1] > h[1]))
-                throw std::invalid_argument("yams: the shroud must be above the hub");
+                throw std::invalid_argument(
+                    "yams: a station's foot on the shroud is not above its foot on the hub, the walls followed by z "
+                    "(Options::station_spacing Auto or Z): the shroud must be above the hub; where a wall turns radial, "
+                    "a foot given by its parameter moves fast in r there: put the station on the walls' ends exactly, "
+                    "or take StationSpacing::ArcLength");
             const size_t n = st.dev.size();
             std::vector<Vec2> pts(n);
             for (size_t j = 0; j < n; j++)
@@ -991,22 +1000,24 @@ namespace yams::api
                 throw std::invalid_argument(what + "given both by its trace and by its feet (BladeRow::" + (te ? "te" : "le") + "), give one");
             try
             {
-                if (feet)
+                if (feet && !feet->shape)
                 {
                     // on the walls' ends (starts): as a trace there
-                    if (!feet->shape && feet->hub == feet->shroud && (feet->hub == 0. || feet->hub == 1.))
+                    if (feet->hub == feet->shroud && (feet->hub == 0. || feet->hub == 1.))
                         edge_on_end.back() = feet->hub == 1. ? 1 : -1;
                     return station(*feet);
                 }
-                if (!trace)
+                // a trace, or feet given by a shape: the same
+                const auto *curve = feet ? &*feet->shape : trace ? &*trace : nullptr;
+                if (!curve)
                     return detail::constant_z(hub, shroud, te ? row.z_te : row.z_le, n_shape);
                 for (bool at_end : {false, true})
-                    if (auto st = detail::end_station(*trace, hub, shroud, at_end, n_shape))
+                    if (auto st = detail::end_station(*curve, hub, shroud, at_end, n_shape))
                     {
                         edge_on_end.back() = at_end ? 1 : -1;
                         return *st;
                     }
-                return detail::trace_station(*trace, hub, shroud, n_shape);
+                return detail::trace_station(*curve, hub, shroud, n_shape);
             }
             catch (const std::invalid_argument &e)
             {
@@ -1046,8 +1057,10 @@ namespace yams::api
                 hard.pop_back();
                 outlet_on_edge = true;
             }
-            // a leading edge on the inlet: the solver takes its inlet conditions
-            // on the first station, where the blade would already act
+            // a leading edge on the inlet: refused, the leading edge's station takes
+            // its rothalpy and r Vu from the station upstream (i1 - 1, out of the
+            // grid at the inlet: eq_massflow_blade_direct; curvature_solver refuses
+            // i1 = 0)
             if (edge_on_end.front() == -1)
                 throw std::invalid_argument("yams: the leading edge of blade row " + pb.rows.front().name +
                                             " lies on the start of the channel: extend the channel upstream of it");
@@ -1078,8 +1091,27 @@ namespace yams::api
                                                                  : "yams: the outlet station leaves the channel between the hub and the shroud")
                                                    : "yams: a blade row edge's station leaves the channel between the hub and the shroud");
                     }
-        const char *order_error = "yams: blade rows must be inside the channel, in order from the inlet to the outlet, "
-                                  "with their leading edge before their trailing edge and no overlap";
+        // The hard stations in order, the pair out of order named, with the remedy
+        // when it is the inlet or the outlet
+        auto hard_name = [&](size_t k) -> std::string
+        {
+            for (size_t e = 0; e < edge_hard.size(); e++)
+                if (edge_hard[e] == k)
+                    return "the " + std::string(e % 2 ? "trailing" : "leading") + " edge of blade row " + pb.rows[e / 2].name;
+            return k == 0 ? "the inlet station" : "the outlet station";
+        };
+        auto order_error = [&](size_t k)
+        {
+            std::string m = "yams: " + hard_name(k - 1) + " is not upstream of " + hard_name(k) +
+                            " (blade rows inside the channel, in order from the inlet to the outlet, with their leading edge "
+                            "before their trailing edge and no overlap)";
+            if (k + 1 == hard.size() && !outlet_on_edge && !pb.rows.empty() && edge_hard.back() == k - 1)
+                m += ": a trailing edge at the end of the channel must lie on it (its trace's ends on the walls' ends, or "
+                     "its feet {1, 1}), else extend the channel downstream of it";
+            else if (k == 1 && !pb.rows.empty() && edge_hard.front() == 1)
+                m += ": extend the channel upstream of the leading edge";
+            return std::invalid_argument(m);
+        };
         for (size_t k = 1; k < hard.size(); k++)
         {
             if (by_z)
@@ -1087,12 +1119,12 @@ namespace yams::api
                 // z increasing at every point of the stations
                 for (size_t d = 0; d < n_shape; d++)
                     if (!(hard_pts[k][d][0] > hard_pts[k - 1][d][0]))
-                        throw std::invalid_argument(order_error);
+                        throw order_error(k);
             }
             else if (!(hard[k].c_hub > hard[k - 1].c_hub && hard[k].c_shroud > hard[k - 1].c_shroud) ||
                      detail::stations_cross(hard_pts[k - 1], hard_pts[k]))
                 // their feet downstream along each wall, the stations not crossing
-                throw std::invalid_argument(order_error);
+                throw order_error(k);
         }
 
         // Stations, counted per block along the mean of the hub and shroud

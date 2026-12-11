@@ -1699,6 +1699,47 @@ TEST_CASE("meridionalapi.trailing_edge_on_the_outlet")
     CHECK(yams::api::make_case(pb).gi->g->nRows() == ni);
 }
 
+TEST_CASE("meridionalapi.trailing_edge_near_the_outlet")
+{
+    // The template's trailing edge trace moved by 2e-7 m (4e-5 of the outlet's
+    // length, a trace from a numerical intersection): on the end of the channel
+    // still (within 1e-4 of the outlet's length)
+    const double r2 = yams::tests::centrifugal_r2;
+    auto moved = [r2](double d)
+    {
+        auto pb = yams::tests::centrifugal_problem(false);
+        pb.rows[0].te_trace = Curve2d{{{0.035, r2 - d}, {0.030, r2 - d}}, {0., 0., 1., 1.}, 1};
+        return pb;
+    };
+    for (double d : {2e-7, -2e-7})
+    {
+        CAPTURE(d);
+        std::vector<yams::api::RowStations> rows;
+        const auto sc = yams::api::make_case(moved(d), &rows);
+        CHECK(rows[0].i_te == sc.gi->g->nRows() - 1);
+    }
+    // Further inside (1e-5 m): out of order with the outlet, the edge named with
+    // the remedy
+    try
+    {
+        yams::api::make_case(moved(1e-5));
+        FAIL("a trailing edge just before the outlet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("the trailing edge of blade row Impeller is not upstream of the outlet station") != std::string::npos);
+        CHECK(m.find("extend the channel downstream") != std::string::npos);
+    }
+    // Feet {1, 1} given with a shape: the shape on the walls' ends, the outlet
+    auto pb = yams::tests::centrifugal_problem(false);
+    pb.rows[0].te = yams::api::Station{.hub = 1., .shroud = 1., .shape = pb.rows[0].te_trace};
+    pb.rows[0].te_trace.reset();
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    CHECK(rows[0].i_te == sc.gi->g->nRows() - 1);
+}
+
 TEST_CASE("meridionalapi.leading_edge_on_the_inlet")
 {
     // The solver takes its inlet conditions on the first station: a leading edge
@@ -1881,4 +1922,14 @@ TEST_CASE("meridionalapi.wiesner_centrifugal_only")
     CHECK(r1.iterations == r2.iterations);
     const auto &g1 = *r1.solver_case.gi->g, &g2 = *r2.solver_case.gi->g;
     CHECK(g1(r1.rows[0].i_te, 5).Vu == g2(r2.rows[0].i_te, 5).Vu);
+}
+
+TEST_CASE("meridionalapi.solver_refuses_leading_edge_on_first_station")
+{
+    // The leading edge's station takes its rothalpy and r Vu from the station
+    // upstream: a SolverCase built without the API with i1 = 0 is refused, not read
+    // out of the grid
+    auto sc = yams::api::make_case(annulus_rotor());
+    sc.bld_info_lst[0].i1 = 0;
+    CHECK_THROWS_AS(yams::curvature_solver(sc), std::invalid_argument);
 }
