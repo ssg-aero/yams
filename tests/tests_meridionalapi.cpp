@@ -1926,21 +1926,40 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
 
 TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
 {
-    // At 51 stations the terms make the propeller diverge from its leading edge's
-    // close stations (290 iterations, doc/design/meridional-gradient.md, 6): Auto
-    // runs it again without them, converged (7938 iterations, as Off), warned.
-    // On returns the divergence as it is.
-    auto pb = propeller_hub_cone(0.05, 51);
-    const auto res = yams::api::solve(pb);
+    // With the cone from 0.07, at 51 stations, the terms make the propeller
+    // diverge from its leading edge's close stations (195 iterations,
+    // doc/design/meridional-gradient.md, 6): Auto runs it again without them,
+    // warned, here stopped at max_geom. The second run is Off's to the bit: the
+    // initial state is made again. On returns the divergence as it is.
+    auto pb = propeller_hub_cone(0.07, 51);
+    pb.options.max_geom = 400;
+    std::vector<size_t> its;
+    const auto res = yams::api::solve(pb, [&its](size_t it, double, double) { its.push_back(it); return true; });
     CAPTURE(res.divergence);
-    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.status == yams::api::Status::NotConverged);
+    CHECK(res.iterations == 400u);
     CHECK_FALSE(res.solver_case.use_meridional_grad);
     REQUIRE_FALSE(res.warnings.empty());
     CHECK(res.warnings[0].find("diverged with the meridional gradient's terms") != std::string::npos);
     CHECK(res.warnings[0].find("run again without them") != std::string::npos);
+    // the progress counts on through the second run: never back
+    REQUIRE(its.size() > 400u);
+    CHECK(std::ranges::is_sorted(its));
+    CHECK(its.back() > 400u);
+
+    auto po = pb;
+    po.options.meridional_gradient = yams::api::MeridionalGradient::Off;
+    const auto off = yams::api::solve(po);
+    CHECK(off.status == yams::api::Status::NotConverged);
+    const auto &g = *res.solver_case.gi->g, &go = *off.solver_case.gi->g;
+    REQUIRE(g.nRows() == go.nRows());
+    bool same = true;
+    for (size_t i = 0; i < g.nRows(); i++)
+        for (size_t j = 0; j < g.nCols(); j++)
+            same = same && g(i, j).x == go(i, j).x && g(i, j).y == go(i, j).y && g(i, j).Vm == go(i, j).Vm;
+    CHECK(same);
 
     pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
-    pb.options.max_geom = 400;
     const auto on = yams::api::solve(pb);
     CHECK(on.status == yams::api::Status::Diverged);
     CHECK(on.solver_case.use_meridional_grad);

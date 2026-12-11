@@ -325,6 +325,9 @@ namespace yams::api
     struct Result
     {
         Status status{Status::NotConverged};
+        /// The iterations of the run whose result this is: after a run again
+        /// without the meridional gradient's terms (MeridionalGradient::Auto), the
+        /// second run's only (the first's are in Result::warnings).
         size_t iterations{};
         /// Smallest spacing of a station on the initial grid, relative to the span
         /// there: the geometric mean of its distances to the stations before and
@@ -372,7 +375,11 @@ namespace yams::api
         std::vector<std::string> warnings;
     };
 
-    /// Progress callback (iteration, residual max, residual mean); return false to cancel.
+    /// Progress callback (iteration, residual max, residual mean); return false to
+    /// cancel. The iteration counts on through a run again without the meridional
+    /// gradient's terms (MeridionalGradient::Auto): the second run's first is the
+    /// first run's last plus one, so a progress bar does not go back, and can go
+    /// past Options::max_geom (each run has max_geom iterations at most).
     using Progress = std::function<bool(size_t, double, double)>;
 
     namespace detail
@@ -1188,7 +1195,12 @@ namespace yams::api
             {
                 auto off = pb;
                 off.options.meridional_gradient = MeridionalGradient::Off;
-                auto rerun = solve(off, progress);
+                // the progress goes on from the first run's iterations
+                const size_t n_first = sc.log.delta_pos_max.size();
+                Progress shifted;
+                if (progress)
+                    shifted = [&progress, n_first](size_t it, double r_max, double r_moy) { return progress(n_first + it, r_max, r_moy); };
+                auto rerun = solve(off, shifted);
                 rerun.warnings.insert(rerun.warnings.begin(),
                                       std::format("diverged with the meridional gradient's terms (Options::meridional_gradient Auto) "
                                                   "after {} iterations ({}): run again without them, this result is without them",

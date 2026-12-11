@@ -381,8 +381,11 @@ d'hélice) a une grille initiale sous 0,9 : `Auto` prend les termes.
 | 0,07 | 51 | diverge, 195 | non convergé en 8000 | relancé sans, non convergé, averti |
 
 Les tests `meridional_gradient_auto_hub_cone` (31 stations, les termes pris) et
-`meridional_gradient_auto_rerun` (51 stations, la relance ; `On` y diverge) le
-fixent.
+`meridional_gradient_auto_rerun` (r0 = 0,07, 51 stations, `max_geom` = 400 : la
+relance, identique au bit près à `Off`, ce qui montre que l'état initial est refait ;
+`On` y diverge) le fixent. Pendant la relance, le rappel de progression continue à
+compter depuis la dernière itération du premier calcul ; `Result::iterations` ne
+compte que la relance.
 
 **Point ouvert, pour une PR de suite** (non corrigé ici) : F4 lui-même. Tant qu'il
 n'est pas corrigé, un cas où les termes divergent perd leur correction (la relance
