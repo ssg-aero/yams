@@ -3,21 +3,22 @@
  * @file meridionalapi.h
  * @brief High level entry point of the meridional curvature solver, without VTK.
  *
- * Builds the meridional grid of a channel from its hub and shroud curves and the
- * axial positions of the blade rows leading / trailing edges, runs the solver and
- * returns a status. Meant for applications (e.g. Turbo Blade Forge) that own the
+ * Builds the meridional grid of a channel from its hub and shroud curves, its inlet
+ * and outlet stations and the blade rows leading / trailing edges, runs the solver
+ * and returns a status. Meant for applications (e.g. Turbo Blade Forge) that own the
  * geometry and run the solver in a worker thread.
  *
- * The computing stations of the blade rows edges follow the edges' meridional
+ * The channel may be axial, mixed or radial (Problem): the walls are followed from
+ * the inlet to the outlet along their arc lengths, z constant or decreasing along
+ * them; a channel of z increasing along both walls keeps the stations by z it always
+ * had. The computing stations of the blade rows edges follow the edges' meridional
  * traces when they are given (BladeRow::le_trace / te_trace), else they are lines of
- * constant z; the inlet and outlet stations are lines of constant z, and the stations
- * in between blend their two neighbouring edges' (or the inlet's, the outlet's).
- * The stations keep their shapes while the solver moves the stream lines along them
- * (SolverCase::station_curves).
+ * constant z; the inlet and outlet stations are given by their feet on the walls
+ * (Station), or are the defaults of Problem; the stations in between blend their two
+ * neighbouring edges' (or the inlet's, the outlet's). The stations keep their shapes
+ * while the solver moves the stream lines along them (SolverCase::station_curves).
  *
  * Limits:
- * - the hub and shroud z must increase along the curves, and the stations' ends along
- *   them (axial or mixed flow channel, not radial);
  * - blade rows are in DIRECT mode (metal angle imposed, no deviation model).
  */
 #include <curvaturesolver.h>
@@ -126,11 +127,45 @@ namespace yams::api
     using yams::default_relax_constant;
     using yams::max_relax_constant;
 
+    /// A computing station across the channel: the segment between its feet on the
+    /// walls, or a curve.
+    struct Station
+    {
+        /// Foot on the hub: the hub's parameter normalised to [0, 1] over its
+        /// bounds (0 at its start, the inlet; Turbo Blade Forge's StationFeet, the
+        /// HUB_SHR_SPANS of tbs)
+        double hub{};
+        double shroud{};  ///< foot on the shroud: its parameter normalised to [0, 1]
+        /// The station's shape, a (z, r) curve across the channel (either way): when
+        /// given, the station is its part between the walls, cut or prolonged there as
+        /// an edge trace (BladeRow::le_trace), and the feet are not used.
+        std::optional<Curve2d> shape;
+    };
+
+    /**
+     * The channel, its blade rows and conditions.
+     *
+     * The hub and the shroud are (z, r) curves from the inlet (the start of their
+     * parameter) to the outlet, the shroud on the left of the hub going downstream
+     * (above it in an axial channel, at smaller z in the radial part of a centrifugal
+     * impeller). The blade rows are given in order from the inlet to the outlet.
+     *
+     * When z increases along both walls and neither the inlet nor the outlet station is
+     * given, the stations are placed by z, as the API always did: inlet and outlet of
+     * constant z at the walls' common z range, stations in between spread along z.
+     * Otherwise (an axial, mixed or radial channel, z constant or decreasing along
+     * the walls), the stations are placed along the walls' arc lengths: inlet and
+     * outlet by default between the walls' ends, stations in between spread along the
+     * mean arc length of the walls; a row edge without a trace (z_le, z_te) is then
+     * the station of constant z, which each wall must reach once.
+     */
     struct Problem
     {
         Curve2d hub;      ///< (z, r) curve
         Curve2d shroud;   ///< (z, r) curve
         std::vector<BladeRow> rows;
+        std::optional<Station> inlet_station;   ///< the inlet station (by default, see above)
+        std::optional<Station> outlet_station;  ///< the outlet station (by default, see above)
         Inlet inlet;
         Gas gas;
         Options options;
@@ -216,65 +251,299 @@ namespace yams::api
     {
         using Vec2 = std::array<double, 2>;
 
-        /// A wall of the channel (the hub or the shroud): a (z, r) curve, z increasing along it.
+        inline double cross(const Vec2 &a, const Vec2 &b) { return a[0] * b[1] - a[1] * b[0]; }
+        inline Vec2 minus(const Vec2 &a, const Vec2 &b) { return {a[0] - b[0], a[1] - b[1]}; }
+
+        /// How a wall is followed from the inlet to the outlet.
+        enum class WallCoord
+        {
+            /// By z, z increasing along the wall: the channels the API took before
+            /// the stations by their feet, whose grids are kept as they were
+            Z,
+            /// By the arc length from the wall's start: any channel, axial, mixed or
+            /// radial, z constant or decreasing along the walls
+            ArcLength,
+        };
+
+        /// Whether z increases along a (z, r) curve (checked at 64 intervals).
+        inline bool z_increasing(const Curve2d &crv)
+        {
+            auto [u1, u2] = crv.bounds();
+            const size_t n_check = 64;
+            double z_prev = crv(u1)[0];
+            for (size_t k = 1; k <= n_check; k++)
+            {
+                const double z_k = crv(u1 + (u2 - u1) * k / n_check)[0];
+                if (!(z_k > z_prev))
+                    return false;
+                z_prev = z_k;
+            }
+            return true;
+        }
+
+        /**
+         * @brief A wall of the channel (the hub or the shroud): a (z, r) curve from the
+         * inlet (the start of its parameter) to the outlet, followed by a coordinate c,
+         * z or its arc length (WallCoord).
+         *
+         * The side of a point: positive on the left of the wall going downstream (above
+         * a wall of increasing z), the side of the shroud for the hub.
+         */
         class Wall
         {
             const Curve2d &crv_;
             const char *name_;
+            WallCoord mode_;
             double u1_{}, u2_{}, z1_{}, z2_{};
+            // samples of the curve: parameters, arc lengths (by their chords), points
+            std::vector<double> u_, s_;
+            std::vector<Vec2> p_;
 
-        public:
-            /// @throw std::invalid_argument if z does not increase along the curve
-            Wall(const Curve2d &crv, const char *name) : crv_{crv}, name_{name}
+            Vec2 eval(double u) const
             {
-                auto [u1, u2] = crv.bounds();
-                u1_ = u1;
-                u2_ = u2;
-                const size_t n_check = 64;
-                double z_prev = crv(u1)[0];
-                for (size_t k = 1; k <= n_check; k++)
-                {
-                    double z_k = crv(u1 + (u2 - u1) * k / n_check)[0];
-                    if (!(z_k > z_prev))
-                        throw std::invalid_argument(std::string("yams: the ") + name + " z must increase along the curve (axial or mixed flow channel)");
-                    z_prev = z_k;
-                }
-                z1_ = crv(u1)[0];
-                z2_ = crv(u2)[0];
+                auto p = crv_(u);
+                return {p[0], p[1]};
             }
-            double z_begin() const { return z1_; }
-            double z_end() const { return z2_; }
-            /// The point of the wall at axial position z.
-            /// @throw std::invalid_argument if z is outside the wall
-            Vec2 at(double z) const
+            /// The parameter of the point of the curve nearest to p, and whether it
+            /// is past one of its ends (the nearest point is the end, p beyond it).
+            std::pair<double, int> project(const Vec2 &p) const
             {
-                if (!(z >= z1_ && z <= z2_))
-                    throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
+                size_t k_min = 0;
+                double d_min = std::numeric_limits<double>::max();
+                for (size_t k = 0; k < p_.size(); k++)
+                {
+                    const double d = std::hypot(p_[k][0] - p[0], p_[k][1] - p[1]);
+                    if (d < d_min)
+                    {
+                        d_min = d;
+                        k_min = k;
+                    }
+                }
+                double a = u_[k_min > 0 ? k_min - 1 : 0], b = u_[std::min(k_min + 1, u_.size() - 1)];
+                auto dist2 = [&](double u)
+                {
+                    const auto q = eval(u);
+                    return (q[0] - p[0]) * (q[0] - p[0]) + (q[1] - p[1]) * (q[1] - p[1]);
+                };
+                // golden section on the distance about the nearest sample
+                const double g = 0.5 * (std::sqrt(5.) - 1.);
+                double c = b - g * (b - a), d = a + g * (b - a), fc = dist2(c), fd = dist2(d);
+                for (int it = 0; it < 80 && (b - a) > 1e-15 * (u2_ - u1_); it++)
+                {
+                    if (fc < fd)
+                    {
+                        b = d;
+                        d = c;
+                        fd = fc;
+                        c = b - g * (b - a);
+                        fc = dist2(c);
+                    }
+                    else
+                    {
+                        a = c;
+                        c = d;
+                        fc = fd;
+                        d = a + g * (b - a);
+                        fd = dist2(d);
+                    }
+                }
+                const double u = 0.5 * (a + b);
+                const int end = u <= u1_ + 1e-12 * (u2_ - u1_) ? -1 : u >= u2_ - 1e-12 * (u2_ - u1_) ? 1 : 0;
+                return {u, end};
+            }
+            /// The unit tangent of the curve at u, downstream.
+            Vec2 tangent(double u) const
+            {
+                auto d = crv_(u, 1);
+                const double n = std::hypot(d[0], d[1]);
+                if (!(n > 0.))
+                {
+                    // a stationary point: the chord over a small interval
+                    const double h = 1e-6 * (u2_ - u1_);
+                    const auto a = eval(std::max(u1_, u - h)), b = eval(std::min(u2_, u + h));
+                    const double l = std::hypot(b[0] - a[0], b[1] - a[1]);
+                    return {(b[0] - a[0]) / l, (b[1] - a[1]) / l};
+                }
+                return {d[0] / n, d[1] / n};
+            }
+            double s_of_u(double u) const
+            {
+                if (u <= u_.front())
+                    return 0.;
+                if (u >= u_.back())
+                    return s_.back();
+                const size_t k = std::upper_bound(u_.begin(), u_.end(), u) - u_.begin();
+                const double w = (u - u_[k - 1]) / (u_[k] - u_[k - 1]);
+                return s_[k - 1] + w * (s_[k] - s_[k - 1]);
+            }
+            double u_of_s(double s) const
+            {
+                if (s <= 0.)
+                    return u1_;
+                if (s >= s_.back())
+                    return u2_;
+                const size_t k = std::upper_bound(s_.begin(), s_.end(), s) - s_.begin();
+                const double w = (s - s_[k - 1]) / (s_[k] - s_[k - 1]);
+                return u_[k - 1] + w * (u_[k] - u_[k - 1]);
+            }
+            /// The parameter of the point at axial position z, z increasing.
+            double u_of_z(double z) const
+            {
                 double a = u1_, b = u2_;
                 for (int it = 0; it < 200 && (b - a) > 1e-14 * (u2_ - u1_); it++)
                 {
                     double c = 0.5 * (a + b);
                     (crv_(c)[0] < z ? a : b) = c;
                 }
-                auto p = crv_(0.5 * (a + b));
-                return {p[0], p[1]};
+                return 0.5 * (a + b);
             }
-            /// The radius of the wall at z, at its nearest end's for a z outside it.
+
+        public:
+            static constexpr size_t n_samples = 1024;
+
+            /// @throw std::invalid_argument for WallCoord::Z if z does not increase
+            /// along the curve, for WallCoord::ArcLength if the curve stops (a point
+            /// where it does not move)
+            Wall(const Curve2d &crv, const char *name, WallCoord mode = WallCoord::Z)
+                : crv_{crv}, name_{name}, mode_{mode}
+            {
+                auto [u1, u2] = crv.bounds();
+                u1_ = u1;
+                u2_ = u2;
+                if (mode == WallCoord::Z && !z_increasing(crv))
+                    throw std::invalid_argument(std::string("yams: the ") + name + " z must increase along the curve (axial or mixed flow channel)");
+                z1_ = crv(u1)[0];
+                z2_ = crv(u2)[0];
+                u_.resize(n_samples + 1);
+                s_.resize(n_samples + 1);
+                p_.resize(n_samples + 1);
+                for (size_t k = 0; k <= n_samples; k++)
+                {
+                    u_[k] = k == n_samples ? u2 : u1 + (u2 - u1) * k / n_samples;
+                    p_[k] = eval(u_[k]);
+                    s_[k] = k == 0 ? 0. : s_[k - 1] + std::hypot(p_[k][0] - p_[k - 1][0], p_[k][1] - p_[k - 1][1]);
+                    if (k > 0 && !(s_[k] > s_[k - 1]))
+                        throw std::invalid_argument(std::string("yams: the ") + name + " curve stops along its parameter (a point where it does not move)");
+                }
+            }
+            WallCoord mode() const { return mode_; }
+            const char *name() const { return name_; }
+            double z_begin() const { return z1_; }
+            double z_end() const { return z2_; }
+            /// The arc length of the wall (by its chords).
+            double length() const { return s_.back(); }
+            /// The coordinate of the wall's start and end.
+            double c_begin() const { return mode_ == WallCoord::Z ? z1_ : 0.; }
+            double c_end() const { return mode_ == WallCoord::Z ? z2_ : s_.back(); }
+
+            /// The point of the wall at axial position z, z increasing along it.
+            /// @throw std::invalid_argument if z is outside the wall
+            Vec2 at(double z) const
+            {
+                if (!(z >= z1_ && z <= z2_))
+                    throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
+                return eval(u_of_z(z));
+            }
+            /// The radius of the wall at z, at its nearest end's for a z outside it
+            /// (z increasing along the wall).
             double r(double z) const { return at(std::clamp(z, z1_, z2_))[1]; }
+
+            /// The point of the wall at coordinate c. For WallCoord::Z, z is c itself.
+            /// @throw std::invalid_argument if c is outside the wall
+            Vec2 point(double c) const
+            {
+                if (mode_ == WallCoord::Z)
+                    return {c, at(c)[1]};
+                if (!(c >= -1e-12 * s_.back() && c <= s_.back() * (1. + 1e-12)))
+                    throw std::invalid_argument(std::string("yams: a station's foot is outside the ") + name_);
+                return eval(u_of_s(c));
+            }
+            /// The coordinate of the point of normalised parameter t in [0, 1].
+            /// @throw std::invalid_argument if t is outside [0, 1]
+            double c_of_param(double t) const
+            {
+                if (!(t >= 0. && t <= 1.))
+                    throw std::invalid_argument(std::string("yams: a station's foot on the ") + name_ + " is not in [0, 1]");
+                const double u = t == 1. ? u2_ : u1_ + t * (u2_ - u1_);
+                return mode_ == WallCoord::Z ? crv_(u)[0] : s_of_u(u);
+            }
+            /// The coordinate of the point of the wall nearest to p.
+            double c_of_point(const Vec2 &p) const
+            {
+                if (mode_ == WallCoord::Z)
+                    return std::clamp(p[0], z1_, z2_);
+                return s_of_u(project(p).first);
+            }
+            /// The coordinate of the wall where it reaches z.
+            /// @throw std::invalid_argument if the wall does not reach z, or reaches it
+            /// more than once (a z the wall comes back to)
+            double c_of_z(double z) const
+            {
+                if (mode_ == WallCoord::Z)
+                {
+                    if (!(z >= z1_ && z <= z2_))
+                        throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
+                    return z;
+                }
+                std::optional<size_t> k_cross;
+                for (size_t k = 1; k < p_.size(); k++)
+                {
+                    const double a = p_[k - 1][0] - z, b = p_[k][0] - z;
+                    if ((a <= 0. && b > 0.) || (a >= 0. && b < 0.) || (k + 1 == p_.size() && b == 0.))
+                    {
+                        if (k_cross)
+                            throw std::invalid_argument(std::string("yams: the ") + name_ + " reaches z = " + std::to_string(z) +
+                                                        " more than once: give the station by its feet or its trace");
+                        k_cross = k;
+                    }
+                }
+                if (!k_cross)
+                    throw std::invalid_argument(std::string("yams: z = ") + std::to_string(z) + " is outside the " + name_);
+                double a = u_[*k_cross - 1], b = u_[*k_cross];
+                const bool up = p_[*k_cross][0] > p_[*k_cross - 1][0];
+                for (int it = 0; it < 200 && (b - a) > 1e-15 * (u2_ - u1_); it++)
+                {
+                    const double c = 0.5 * (a + b);
+                    ((crv_(c)[0] < z) == up ? a : b) = c;
+                }
+                return s_of_u(0.5 * (a + b));
+            }
+            /// Signed distance of p to the wall, positive on its left (downstream); past
+            /// its ends, to the line of the end's tangent. For WallCoord::Z, r - r(z)
+            /// (the radius of the nearest end beyond them).
+            double side(const Vec2 &p) const
+            {
+                if (mode_ == WallCoord::Z)
+                    return p[1] - r(p[0]);
+                const auto [u, end] = project(p);
+                const auto f = eval(u);
+                return cross(tangent(u), minus(p, f));
+            }
+            /// The wall's polyline (its samples, from its start).
+            const std::vector<Vec2> &polyline() const { return p_; }
         };
 
-        /// A computing station: its ends on the hub and the shroud at z_hub and
-        /// z_shroud, its points (span fractions t_k = k / (n - 1)) the chord's between
-        /// them plus dev[k], the station's departure from its chord (none for a
-        /// station of constant z).
+        /// A computing station: its ends on the hub and the shroud at coordinates
+        /// c_hub and c_shroud (Wall), its points (span fractions t_k = k / (n - 1))
+        /// the chord's between them plus dev[k], the station's departure from its
+        /// chord (none for a straight station).
         struct StationShape
         {
-            double z_hub{};
-            double z_shroud{};
+            double c_hub{};
+            double c_shroud{};
             std::vector<Vec2> dev;
         };
 
-        inline StationShape constant_z(double z, size_t n) { return {z, z, std::vector<Vec2>(n, Vec2{0., 0.})}; }
+        inline StationShape straight_station(double c_hub, double c_shroud, size_t n)
+        {
+            return {c_hub, c_shroud, std::vector<Vec2>(n, Vec2{0., 0.})};
+        }
+
+        /// The station of constant z.
+        inline StationShape constant_z(const Wall &hub, const Wall &shroud, double z, size_t n)
+        {
+            return straight_station(hub.c_of_z(z), shroud.c_of_z(z), n);
+        }
 
         /// The point where the segment a -> b leaves a region: inside(a), not inside(b).
         template <typename Inside>
@@ -288,11 +557,12 @@ namespace yams::api
             return {0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])};
         }
 
-        /// The station of an edge trace: the part of the trace between the hub and the
-        /// shroud, sampled at n points evenly spread along its length from the hub.
-        /// A trace going beyond a wall is cut there; one stopping short of a wall (a
-        /// tip gap) is prolonged along its end's tangent, by its own length at most.
-        /// @throw std::invalid_argument if the trace does not cross the channel
+        /// The station of a curve across the channel (an edge trace): the part of the
+        /// curve between the hub and the shroud, sampled at n points evenly spread
+        /// along its length from the hub. A curve going beyond a wall is cut there; one
+        /// stopping short of a wall (a tip gap) is prolonged along its end's tangent,
+        /// by its own length at most.
+        /// @throw std::invalid_argument if the curve does not cross the channel
         inline StationShape trace_station(const Curve2d &trace, const Wall &hub, const Wall &shroud, size_t n)
         {
             auto [u1, u2] = trace.bounds();
@@ -309,11 +579,12 @@ namespace yams::api
             if (!(length > 0.))
                 throw std::invalid_argument("yams: an edge trace has no length");
             // From the hub to the shroud: by its ends' positions across the channel,
-            // not by their radii (the walls' radii differ from one end's z to the other's)
+            // from their sides of the walls (not their radii: the walls' radii differ
+            // from one end's z to the other's, and a radial channel has none across)
             auto across = [&](const Vec2 &p)
             {
-                const double r_hub = hub.r(p[0]);
-                return (p[1] - r_hub) / (shroud.r(p[0]) - r_hub);
+                const double d_hub = hub.side(p), d_shroud = -shroud.side(p);
+                return d_hub / (d_hub + d_shroud);
             };
             if (across(pts.front()) > across(pts.back()))
                 std::reverse(pts.begin(), pts.end());
@@ -331,8 +602,8 @@ namespace yams::api
             q.push_back(prolonged(pts.front(), pts[1]));
             q.insert(q.end(), pts.begin(), pts.end());
             q.push_back(prolonged(pts.back(), pts[n_trace - 1]));
-            auto above_hub = [&](const Vec2 &p) { return p[1] > hub.r(p[0]); };
-            auto below_shroud = [&](const Vec2 &p) { return p[1] < shroud.r(p[0]); };
+            auto above_hub = [&](const Vec2 &p) { return hub.side(p) > 0.; };
+            auto below_shroud = [&](const Vec2 &p) { return shroud.side(p) < 0.; };
             const size_t mid = q.size() / 2;
             if (!(above_hub(q[mid]) && below_shroud(q[mid])))
                 throw std::invalid_argument("yams: an edge trace must cross the channel from the hub to the shroud");
@@ -367,7 +638,14 @@ namespace yams::api
                 const double w = dl > 0. ? std::clamp((s - len[k]) / dl, 0., 1.) : 0.;
                 e[j] = {cut[k][0] + w * (cut[k + 1][0] - cut[k][0]), cut[k][1] + w * (cut[k + 1][1] - cut[k][1])};
             }
-            StationShape st{e.front()[0], e.back()[0], std::vector<Vec2>(n)};
+            // The ends on the walls, along them: the walls' points nearest to the
+            // cuts (for WallCoord::Z, the cuts' z)
+            if (hub.mode() == WallCoord::ArcLength)
+            {
+                e.front() = hub.point(hub.c_of_point(e.front()));
+                e.back() = shroud.point(shroud.c_of_point(e.back()));
+            }
+            StationShape st{hub.c_of_point(e.front()), shroud.c_of_point(e.back()), std::vector<Vec2>(n)};
             for (size_t j = 0; j < n; j++)
             {
                 const double t = double(j) / (n - 1);
@@ -380,7 +658,7 @@ namespace yams::api
         /// The station a fraction s of the way from a to b.
         inline StationShape blend(const StationShape &a, const StationShape &b, double s)
         {
-            StationShape st{(1 - s) * a.z_hub + s * b.z_hub, (1 - s) * a.z_shroud + s * b.z_shroud, a.dev};
+            StationShape st{(1 - s) * a.c_hub + s * b.c_hub, (1 - s) * a.c_shroud + s * b.c_shroud, a.dev};
             for (size_t j = 0; j < st.dev.size(); j++)
                 for (int c = 0; c < 2; c++)
                     st.dev[j][c] = (1 - s) * a.dev[j][c] + s * b.dev[j][c];
@@ -390,9 +668,8 @@ namespace yams::api
         /// The points of a station on the channel.
         inline std::vector<Vec2> station_points(const Wall &hub, const Wall &shroud, const StationShape &st)
         {
-            // z from the station's own: a station of constant z exactly at its z
-            const Vec2 h{st.z_hub, hub.at(st.z_hub)[1]}, s{st.z_shroud, shroud.at(st.z_shroud)[1]};
-            if (!(s[1] > h[1]))
+            const Vec2 h = hub.point(st.c_hub), s = shroud.point(st.c_shroud);
+            if (hub.mode() == WallCoord::Z && !(s[1] > h[1]))
                 throw std::invalid_argument("yams: the shroud must be above the hub");
             const size_t n = st.dev.size();
             std::vector<Vec2> pts(n);
@@ -405,15 +682,55 @@ namespace yams::api
             return pts;
         }
 
-        /// Station counts per block between the hard z positions, at least 2 intervals each.
-        inline std::vector<size_t> block_intervals(const std::vector<double> &z_hard, size_t n_stations)
+        /// Whether the segments [a, b] and [c, d] cross (touching counts).
+        inline bool segments_cross(const Vec2 &a, const Vec2 &b, const Vec2 &c, const Vec2 &d)
         {
-            const size_t n_blocks = z_hard.size() - 1;
-            const double length = z_hard.back() - z_hard.front();
+            const double d1 = cross(minus(b, a), minus(c, a)), d2 = cross(minus(b, a), minus(d, a));
+            const double d3 = cross(minus(d, c), minus(a, c)), d4 = cross(minus(d, c), minus(b, c));
+            return ((d1 <= 0. && d2 >= 0.) || (d1 >= 0. && d2 <= 0.)) && ((d3 <= 0. && d4 >= 0.) || (d3 >= 0. && d4 <= 0.));
+        }
+
+        /// Whether two stations' polylines cross, their ends on the walls left out
+        /// (they are compared along the walls).
+        inline bool stations_cross(const std::vector<Vec2> &a, const std::vector<Vec2> &b)
+        {
+            for (size_t k = 0; k + 1 < a.size(); k++)
+                for (size_t l = 0; l + 1 < b.size(); l++)
+                {
+                    // the segments at the walls: from their second point
+                    if ((k == 0 && l == 0) || (k + 2 == a.size() && l + 2 == b.size()))
+                        continue;
+                    if (segments_cross(a[k], a[k + 1], b[l], b[l + 1]))
+                        return true;
+                }
+            return false;
+        }
+
+        /// The hub and the shroud must face each other, the shroud on the left of the
+        /// hub going downstream and the hub on the right of the shroud.
+        /// @throw std::invalid_argument otherwise
+        inline void check_orientation(const Wall &hub, const Wall &shroud)
+        {
+            for (double t : {0., 0.25, 0.5, 0.75, 1.})
+            {
+                const auto ph = hub.point(hub.c_begin() + t * (hub.c_end() - hub.c_begin()));
+                const auto ps = shroud.point(shroud.c_begin() + t * (shroud.c_end() - shroud.c_begin()));
+                if (!(hub.side(ps) > 0. && shroud.side(ph) < 0.))
+                    throw std::invalid_argument("yams: the hub and the shroud must go the same way, from the inlet to the "
+                                                "outlet, the shroud on the left of the hub going downstream (above it in "
+                                                "an axial channel)");
+            }
+        }
+
+        /// Station counts per block between the hard coordinates, at least 2 intervals each.
+        inline std::vector<size_t> block_intervals(const std::vector<double> &c_hard, size_t n_stations)
+        {
+            const size_t n_blocks = c_hard.size() - 1;
+            const double length = c_hard.back() - c_hard.front();
             size_t n_intervals = std::max(n_stations, 2 * n_blocks + 1) - 1;
             std::vector<size_t> counts(n_blocks);
             for (size_t b = 0; b < n_blocks; b++)
-                counts[b] = std::max<size_t>(2, std::lround(n_intervals * (z_hard[b + 1] - z_hard[b]) / length));
+                counts[b] = std::max<size_t>(2, std::lround(n_intervals * (c_hard[b + 1] - c_hard[b]) / length));
             return counts;
         }
     }
@@ -447,34 +764,64 @@ namespace yams::api
         // (about a hundred intervals): the grid points are every n_sub-th of them.
         const size_t n_sub = (100 + nj - 2) / (nj - 1);
         const size_t n_shape = (nj - 1) * n_sub + 1;
-        const detail::Wall hub{pb.hub, "hub"}, shroud{pb.shroud, "shroud"};
+        // The walls followed by z, as the API always did, for a channel of
+        // z increasing along both walls whose inlet and outlet are not given;
+        // else by their arc lengths.
+        const bool by_z = !pb.inlet_station && !pb.outlet_station &&
+                          detail::z_increasing(pb.hub) && detail::z_increasing(pb.shroud);
+        const auto coord = by_z ? detail::WallCoord::Z : detail::WallCoord::ArcLength;
+        const detail::Wall hub{pb.hub, "hub", coord}, shroud{pb.shroud, "shroud", coord};
+        if (!by_z)
+            detail::check_orientation(hub, shroud);
 
-        // Hard stations: inlet, rows edges, outlet
-        double z_in = std::max(hub.z_begin(), shroud.z_begin());
-        double z_out = std::min(hub.z_end(), shroud.z_end());
-        std::vector<detail::StationShape> hard{detail::constant_z(z_in, n_shape)};
+        // A station given by its feet, or by its shape
+        auto station = [&](const Station &st)
+        {
+            return st.shape ? detail::trace_station(*st.shape, hub, shroud, n_shape)
+                            : detail::straight_station(hub.c_of_param(st.hub), shroud.c_of_param(st.shroud), n_shape);
+        };
+        // Hard stations: inlet, rows edges, outlet. The inlet and the outlet by
+        // default: of constant z at the walls' common z range (by z), else between
+        // the walls' ends.
+        auto c_in = [&](const detail::Wall &w) { return by_z ? std::max(hub.z_begin(), shroud.z_begin()) : w.c_begin(); };
+        auto c_out = [&](const detail::Wall &w) { return by_z ? std::min(hub.z_end(), shroud.z_end()) : w.c_end(); };
+        std::vector<detail::StationShape> hard{
+            pb.inlet_station ? station(*pb.inlet_station) : detail::straight_station(c_in(hub), c_in(shroud), n_shape)};
         for (const auto &row : pb.rows)
         {
             if (!row.metal_angle)
                 throw std::invalid_argument("yams: blade row " + row.name + " has no metal angle");
-            hard.push_back(row.le_trace ? detail::trace_station(*row.le_trace, hub, shroud, n_shape) : detail::constant_z(row.z_le, n_shape));
-            hard.push_back(row.te_trace ? detail::trace_station(*row.te_trace, hub, shroud, n_shape) : detail::constant_z(row.z_te, n_shape));
+            hard.push_back(row.le_trace ? detail::trace_station(*row.le_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_le, n_shape));
+            hard.push_back(row.te_trace ? detail::trace_station(*row.te_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_te, n_shape));
         }
-        hard.push_back(detail::constant_z(z_out, n_shape));
+        hard.push_back(pb.outlet_station ? station(*pb.outlet_station) : detail::straight_station(c_out(hub), c_out(shroud), n_shape));
         // In order along the hub, the shroud and in between
         std::vector<std::vector<detail::Vec2>> hard_pts;
         for (const auto &st : hard)
             hard_pts.push_back(detail::station_points(hub, shroud, st));
+        const char *order_error = "yams: blade rows must be inside the channel, in order from the inlet to the outlet, "
+                                  "with their leading edge before their trailing edge and no overlap";
         for (size_t k = 1; k < hard.size(); k++)
-            for (size_t d = 0; d < n_shape; d++)
-                if (!(hard_pts[k][d][0] > hard_pts[k - 1][d][0]))
-                    throw std::invalid_argument("yams: blade rows must be inside the channel, in axial order, with their leading edge before their trailing edge and no overlap");
+        {
+            if (by_z)
+            {
+                // z increasing at every point of the stations
+                for (size_t d = 0; d < n_shape; d++)
+                    if (!(hard_pts[k][d][0] > hard_pts[k - 1][d][0]))
+                        throw std::invalid_argument(order_error);
+            }
+            else if (!(hard[k].c_hub > hard[k - 1].c_hub && hard[k].c_shroud > hard[k - 1].c_shroud) ||
+                     detail::stations_cross(hard_pts[k - 1], hard_pts[k]))
+                // their feet downstream along each wall, the stations not crossing
+                throw std::invalid_argument(order_error);
+        }
 
-        // Stations, counted per block along the mean of the hub and shroud z
-        std::vector<double> z_mean;
+        // Stations, counted per block along the mean of the hub and shroud
+        // coordinates (z, or the arc lengths)
+        std::vector<double> c_mean;
         for (const auto &st : hard)
-            z_mean.push_back(0.5 * (st.z_hub + st.z_shroud));
-        auto counts = detail::block_intervals(z_mean, opt.n_stations);
+            c_mean.push_back(0.5 * (st.c_hub + st.c_shroud));
+        auto counts = detail::block_intervals(c_mean, opt.n_stations);
         std::vector<std::vector<detail::Vec2>> pts{hard_pts.front()};
         std::vector<size_t> i_hard{0};
         for (size_t b = 0; b < counts.size(); b++)
@@ -496,7 +843,7 @@ namespace yams::api
             for (size_t j = 0; j < nj; j++)
             {
                 const auto &p = pts[i][j * n_sub];
-                if (j > 0 && j + 1 < nj && !(p[1] > hub.r(p[0]) && p[1] < shroud.r(p[0])))
+                if (j > 0 && j + 1 < nj && !(hub.side(p) > 0. && shroud.side(p) < 0.))
                     throw std::invalid_argument("yams: a computing station leaves the channel between the hub and the shroud (an edge leaning too much for the shape of the walls)");
                 g(i, j).x = p[0];
                 g(i, j).y = p[1];

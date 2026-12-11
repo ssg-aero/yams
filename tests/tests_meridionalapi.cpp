@@ -305,6 +305,194 @@ TEST_CASE("meridionalapi.stations_inside_the_channel")
         }
 }
 
+namespace
+{
+    // A vaneless radial diffuser, width b from r1 to r2, the flow going outwards:
+    // the hub at z = b, the shroud at z = 0 (on the left of the hub going downstream).
+    yams::api::Problem radial_diffuser(double b = 0.02, double r1 = 0.1, double r2 = 0.2)
+    {
+        yams::api::Problem pb;
+        pb.hub = straight(b, r1, b, r2);
+        pb.shroud = straight(0., r1, 0., r2);
+        pb.inlet.vm_mean = 50.;
+        pb.inlet.Vu = [](double) { return 100.; };
+        pb.options.n_stations = 31;
+        return pb;
+    }
+}
+
+TEST_CASE("meridionalapi.stations_by_feet")
+{
+    // The annulus with its inlet and outlet given by their feet at the walls' ends:
+    // the walls followed by their arc lengths, proportional to z on these straight
+    // walls, give the grid and the solution of the stations by z.
+    const auto pb_z = annulus_rotor();
+    auto pb_feet = pb_z;
+    pb_feet.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pb_feet.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    {
+        const auto a = yams::api::make_case(pb_z), b = yams::api::make_case(pb_feet);
+        const auto &ga = *a.gi->g, &gb = *b.gi->g;
+        REQUIRE(ga.nRows() == gb.nRows());
+        for (size_t i = 0; i < ga.nRows(); i++)
+            for (size_t j = 0; j < ga.nCols(); j++)
+            {
+                REQUIRE(gb(i, j).x == doctest::Approx(ga(i, j).x).epsilon(1e-12));
+                REQUIRE(gb(i, j).y == doctest::Approx(ga(i, j).y).epsilon(1e-12));
+            }
+        const auto ra = yams::api::solve(pb_z), rb = yams::api::solve(pb_feet);
+        REQUIRE(rb.status == yams::api::Status::Converged);
+        const auto &sa = *ra.solver_case.gi->g, &sb = *rb.solver_case.gi->g;
+        for (size_t k = 0; k < sa.size(); k++)
+        {
+            REQUIRE((sb.begin() + k)->Vm == doctest::Approx((sa.begin() + k)->Vm).epsilon(1e-6));
+            REQUIRE((sb.begin() + k)->Vu == doctest::Approx((sa.begin() + k)->Vu).epsilon(1e-6));
+        }
+    }
+
+    // A mixed channel (cones), the inlet and outlet leaning: their ends at the feet,
+    // the walls' points at those normalised parameters.
+    {
+        yams::api::Problem pb;
+        pb.hub = straight(0., 0.5, 1., 0.8);
+        pb.shroud = straight(0., 1.0, 1., 1.1);
+        pb.inlet_station = yams::api::Station{.hub = 0.1, .shroud = 0.2};
+        pb.outlet_station = yams::api::Station{.hub = 0.9, .shroud = 0.7};
+        pb.options.n_stations = 21;
+        const auto sc = yams::api::make_case(pb);
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(g(0, 0).x == doctest::Approx(0.1));
+        REQUIRE(g(0, 0).y == doctest::Approx(0.53));
+        REQUIRE(g(0, nj - 1).x == doctest::Approx(0.2));
+        REQUIRE(g(0, nj - 1).y == doctest::Approx(1.02));
+        REQUIRE(g(ni - 1, 0).x == doctest::Approx(0.9));
+        REQUIRE(g(ni - 1, nj - 1).x == doctest::Approx(0.7));
+        // the stations in between: their feet evenly spread along each wall
+        for (size_t i = 1; i < ni; i++)
+        {
+            REQUIRE(g(i, 0).x - g(i - 1, 0).x == doctest::Approx(0.8 / (ni - 1)));
+            REQUIRE(g(i, nj - 1).x - g(i - 1, nj - 1).x == doctest::Approx(0.5 / (ni - 1)));
+        }
+        REQUIRE(yams::api::solve(pb).status == yams::api::Status::Converged);
+    }
+
+    // A station given by its shape: the part of the curve between the walls.
+    {
+        auto pb = pb_feet;
+        pb.outlet_station = yams::api::Station{.shape = straight(0.9, 0.4, 0.95, 1.2)};
+        const auto sc = yams::api::make_case(pb);
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(g(ni - 1, 0).x == doctest::Approx(0.9 + 0.05 * 0.1 / 0.8));
+        REQUIRE(g(ni - 1, 0).y == doctest::Approx(0.5));
+        REQUIRE(g(ni - 1, nj - 1).x == doctest::Approx(0.9 + 0.05 * 0.6 / 0.8));
+        REQUIRE(g(ni - 1, nj - 1).y == doctest::Approx(1.0));
+    }
+}
+
+TEST_CASE("meridionalapi.stations_by_feet_refused")
+{
+    auto pb = annulus_rotor();
+    pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    REQUIRE_NOTHROW(yams::api::make_case(pb));
+
+    // a foot outside [0, 1]
+    auto bad = pb;
+    bad.outlet_station = yams::api::Station{.hub = 1.2, .shroud = 1.};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the outlet upstream of the row's trailing edge (z = 0.6)
+    bad = pb;
+    bad.outlet_station = yams::api::Station{.hub = 0.5, .shroud = 0.5};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the inlet's feet crossing the row's leading edge on one wall
+    bad = pb;
+    bad.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.5};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the hub going the other way
+    bad = pb;
+    bad.hub = straight(1., 0.5, 0., 0.5);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the shroud on the right of the hub (the walls swapped)
+    bad = pb;
+    std::swap(bad.hub, bad.shroud);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // a radial channel whose shroud is at larger z: on the right of the hub, the
+    // flow going outwards
+    bad = pb;
+    bad.rows.clear();
+    bad.hub = straight(0., 0.1, 0., 0.2);
+    bad.shroud = straight(0.02, 0.1, 0.02, 0.2);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+}
+
+TEST_CASE("meridionalapi.constant_z_edge_along_the_arc_length")
+{
+    // Walls followed by their arc lengths: a row edge without a trace is the
+    // station of constant z, which each wall must reach once.
+    yams::api::Problem pb;
+    pb.hub = Curve2d{{{0., 0.5}, {0.5, 0.7}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
+    pb.shroud = straight(0., 1.0, 1., 1.0);
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    pb.rows.push_back({.name = "R1", .z_le = 0.3, .z_te = 0.45, .rpm = 500., .blade_count = 20,
+                       .metal_angle = [](double m, double) { return -0.8 + 0.4 * m; }});
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    for (size_t j = 0; j < g.nCols(); j++)
+    {
+        REQUIRE(g(rows[0].i_le, j).x == doctest::Approx(0.3).epsilon(1e-12));
+        REQUIRE(g(rows[0].i_te, j).x == doctest::Approx(0.45).epsilon(1e-12));
+    }
+    // a z the shroud comes back to: refused (walls bent back past the radial)
+    auto bad = pb;
+    bad.hub = Curve2d{{{0., 0.5}, {1., 0.5}, {0.8, 1.5}}, {0., 0., 0.5, 1., 1.}, 1};
+    bad.shroud = Curve2d{{{0., 0.7}, {0.8, 0.7}, {0.6, 1.5}}, {0., 0., 0.5, 1., 1.}, 1};
+    bad.rows[0].z_le = 0.75;
+    bad.rows[0].z_te = 0.78;
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // ... but not where both walls reach it once
+    bad.rows[0].z_le = 0.3;
+    bad.rows[0].z_te = 0.5;
+    REQUIRE_NOTHROW(yams::api::make_case(bad));
+}
+
+TEST_CASE("meridionalapi.radial_diffuser")
+{
+    // A vaneless radial diffuser: the stations are the segments between the walls'
+    // points of equal radius (axial), the flow crosses them radially. With no
+    // curvature, the radial equilibrium along the axial stations is uniform; the mass
+    // flow and the angular momentum are conserved: rho Vm r and r Vu constant.
+    auto pb = radial_diffuser();
+    for (bool compressible : {false, true})
+    {
+        CAPTURE(compressible);
+        pb.options.compressible = compressible;
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(ni == 31);
+        const auto &in = g(0, nj / 2);
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                const auto &p = g(i, j);
+                // axial stations at radii evenly spread, from the hub (z = b) to the shroud
+                REQUIRE(p.y == doctest::Approx(0.1 + 0.1 * i / (ni - 1)));
+                // the stream lines evenly spread (to the solver's tolerance on positions)
+                REQUIRE(std::abs(p.x - 0.02 * (1. - double(j) / (nj - 1))) < 1e-4 * 0.02);
+                REQUIRE(p.rho * p.Vm * p.y == doctest::Approx(in.rho * in.Vm * in.y).epsilon(1e-3));
+                REQUIRE(p.Vu * p.y == doctest::Approx(10.).epsilon(1e-9));
+                REQUIRE(p.Tt == doctest::Approx(in.Tt).epsilon(1e-9));
+                REQUIRE(p.Pt == doctest::Approx(in.Pt).epsilon(1e-6));
+            }
+        if (!compressible)
+            for (size_t i = 0; i < ni; i++)
+                REQUIRE(g(i, nj / 2).Vm == doctest::Approx(50. * 0.1 / g(i, nj / 2).y).epsilon(1e-9));
+    }
+}
+
 TEST_CASE("meridionalapi.station_spacing")
 {
     // 21 stations on a channel of length 1 and span 0.5: 0.05 / 0.5
