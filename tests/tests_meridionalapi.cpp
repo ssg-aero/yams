@@ -1657,12 +1657,17 @@ TEST_CASE("meridionalapi.wiesner_warning")
     pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
     pb.rows[0].slip = yams::api::Slip{};
     pb.options.max_geom = 5;
-    const auto res = yams::api::solve(pb);
-    REQUIRE(res.warnings.size() == 1);
-    CHECK(res.warnings[0].find("Wiesner") != std::string::npos);
+    // Only Wiesner's warning is counted: stopped after 5 iterations, the run can
+    // also warn of a station crossed obliquely. It does when this channel's
+    // stations are spread by z rather than by arc length (the default once the
+    // spreading no longer depends on the given inlet station): cos(phi + gamma)
+    // 0.892 at the leading edge, a state the iterations would leave.
+    auto wiesner = [](const yams::api::Result &r)
+    { return std::ranges::count_if(r.warnings, [](const std::string &w) { return w.find("Wiesner") != std::string::npos; }); };
+    CHECK(wiesner(yams::api::solve(pb)) == 1);
     // a given factor: no warning
     pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
-    CHECK(yams::api::solve(pb).warnings.empty());
+    CHECK(wiesner(yams::api::solve(pb)) == 0);
 }
 
 TEST_CASE("meridionalapi.centrifugal_refinement")
