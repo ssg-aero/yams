@@ -253,20 +253,25 @@ Canal seul (sans aubes, Vu = 20 m/s) :
   des rayons différents. Le test `centrifugal` compare désormais ρ·Vm·r, alors qu'il
   comparait Vm, ce qui n'était vrai qu'avec l'erreur.
 
-### 4.4 Autres tests changés
+### 4.4 Autres tests, termes forcés
 
-- **`propeller_stations` : 17 stations au lieu de 15.** À 15 stations, la contraction
-  du sillage n'est pas résolue. Sans les termes, la vitesse en tête en sortie vaut
-  déjà 12,6 m/s, contre 18,9 m/s à 31 stations. Avec les termes, elle tombe au
-  plancher, et le statut devient `FlowReversal`. Le cas converge à 17, 19, 21 et 25
-  stations, avec autant d'itérations ou moins que sans les termes.
+Avec `Auto`, ces cas axiaux restent sans les termes : leurs tests gardent les bornes
+d'avant le gradient, et vérifient que les termes sont inactifs. Termes forcés (`On`),
+on mesurait :
+
+- **`propeller_stations` à 15 stations : `FlowReversal`.** À 15 stations, la
+  contraction du sillage n'est pas résolue. Sans les termes, la vitesse en tête en
+  sortie vaut déjà 12,6 m/s, contre 18,9 m/s à 31 stations. Avec les termes, elle
+  tombe au plancher. Le cas converge à 17, 19, 21 et 25 stations, avec autant
+  d'itérations ou moins que sans les termes.
 - **`curvature_waves` et `curvature_three_point` : Vm en sortie à 1,5 % près entre
   les méthodes**, au lieu de 1 %. Le zigzag de la double différentiation entre dans
   les aires des tubes de courant : 1,3 % au moyeu à 41 stations, 0,3 % à 81.
+- **`rotor37` : zigzag divisé par 2** au lieu de 3 (§ 4.2).
 
 ### 4.5 Défaut `Auto` : avant / après
 
-Avant : `fix/relaxation-stations` (2231fe1, sans les termes). Après : `Auto`.
+Avant : `fix/relaxation-stations` (2231fe1, sans les termes ; 7ecc7f8 ne change rien sans glissement, et Vu au BF du centrifuge avec Wiesner de 1e-5 en relatif). Après : `Auto`.
 
 Diffuseur radial à stations obliques (`oblique_diffuser`), erreur max. de ρ·Vm·r :
 

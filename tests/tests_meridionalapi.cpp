@@ -894,10 +894,8 @@ TEST_CASE("meridionalapi.propeller_stations")
     // at 61. The blade's stations see the curvature cos^2(beta) times less (the
     // main gain), its edges the geometric mean of their spacings: about 400, 1400
     // and 5800, beyond the case's max_geom of 3000 at 61 stations (take at least
-    // 6000 there). (At 15 stations the slipstream's contraction is not resolved:
-    // its tip's Vm at the outlet 12.6 m/s against 18.9 at 31 without the
-    // meridional gradient, at the floor with it: 17 stations here.)
-    for (auto [n, max_it] : {std::pair{17, 600}, std::pair{31, 2000}, std::pair{61, 7000}})
+    // 6000 there).
+    for (auto [n, max_it] : {std::pair{15, 600}, std::pair{31, 2000}, std::pair{61, 7000}})
     {
         CAPTURE(n);
         auto pb = yams::tests::propeller_problem_yams_sign();
@@ -990,13 +988,15 @@ TEST_CASE("meridionalapi.curvature_waves")
 {
     // The rotor's leading edge leaves a zigzag on the stream lines with the
     // double differentiation; the default (Blended) curvature damps it, for the
-    // same flow, the case taking its method's relaxation constant. (The double
-    // differentiation's zigzag enters the stream tubes' areas, the meridional
-    // gradient of Vm: 1.3 % on Vm at the hub at 41 stations.)
+    // same flow, the case taking its method's relaxation constant. (Without the
+    // meridional gradient's terms, which Auto leaves out on this axial channel:
+    // forced on, the double differentiation's zigzag enters the stream tubes'
+    // areas, 1.3 % on Vm at the hub at 41 stations.)
     auto pb = annulus_rotor_traces();
     pb.options.curvature = yams::CurvatureMethod::DoubleDifferentiation;
     const auto dd = yams::api::solve(pb);
     REQUIRE(dd.status == yams::api::Status::Converged);
+    CHECK_FALSE(dd.solver_case.use_meridional_grad);
     pb.options.curvature = yams::api::Options{}.curvature;
     REQUIRE(pb.options.curvature == yams::CurvatureMethod::Blended);
     const auto bl = yams::api::solve(pb);
@@ -1013,7 +1013,7 @@ TEST_CASE("meridionalapi.curvature_waves")
     {
         const auto &pd = gd(gd.nRows() - 1, j), &pb_ = gb(gb.nRows() - 1, j);
         CHECK(pb_.Tt == doctest::Approx(pd.Tt).epsilon(1e-4));
-        CHECK(pb_.Vm == doctest::Approx(pd.Vm).epsilon(1.5e-2));
+        CHECK(pb_.Vm == doctest::Approx(pd.Vm).epsilon(1e-2));
     }
 }
 
@@ -1026,6 +1026,7 @@ TEST_CASE("meridionalapi.curvature_three_point")
     pb.options.curvature = yams::CurvatureMethod::DoubleDifferentiation;
     const auto dd = yams::api::solve(pb);
     REQUIRE(dd.status == yams::api::Status::Converged);
+    CHECK_FALSE(dd.solver_case.use_meridional_grad);
     pb.options.curvature = yams::CurvatureMethod::ThreePoint;
     const auto tp = yams::api::solve(pb);
     REQUIRE(tp.status == yams::api::Status::Converged);
@@ -1036,7 +1037,7 @@ TEST_CASE("meridionalapi.curvature_three_point")
     {
         const auto &pd = gd(gd.nRows() - 1, j), &pt = gt(gt.nRows() - 1, j);
         CHECK(pt.Tt == doctest::Approx(pd.Tt).epsilon(1e-4));
-        CHECK(pt.Vm == doctest::Approx(pd.Vm).epsilon(1.5e-2));
+        CHECK(pt.Vm == doctest::Approx(pd.Vm).epsilon(1e-2));
     }
 }
 
@@ -1139,12 +1140,14 @@ TEST_CASE("meridionalapi.rotor37")
     using yams::CurvatureMethod;
     // NASA Rotor 37 with the defaults: 31 stations, near its design mass flow
     // (mean inlet Vm 150 m/s). The default curvature costs few more iterations
-    // than the double differentiation and divides its waves by 2 (by 3 without the
-    // meridional gradient, which damps the double differentiation's waves the
-    // most: 0.61 to 0.41, the default's 0.19 to 0.18).
+    // than the double differentiation and divides its waves by 3 (Auto leaves the
+    // meridional gradient's terms out on Rotor 37; forced on, they damp the double
+    // differentiation's waves the most, 0.61 to 0.41, the default's 0.19 to 0.18:
+    // by 2 then).
     auto pb = yams::tests::rotor37();
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK_FALSE(res.solver_case.use_meridional_grad);
     CHECK(res.sonic_points == 0);
     CHECK(res.solver_case.gi->curvature == CurvatureMethod::Blended);
     CHECK(res.solver_case.gi->RF_B == doctest::Approx(9.6));
@@ -1160,7 +1163,7 @@ TEST_CASE("meridionalapi.rotor37")
     // against 9.6, a ratio of 1.25 to begin with
     CHECK(res.iterations < 1.35 * dd.iterations);
     const auto &g = *res.solver_case.gi->g, &gd = *dd.solver_case.gi->g;
-    CHECK(zigzag(g) < zigzag(gd) / 2);
+    CHECK(zigzag(g) < zigzag(gd) / 3);
     // the same flow at the outlet
     for (size_t j = 0; j < g.nCols(); j++)
     {
