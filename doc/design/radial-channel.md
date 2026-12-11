@@ -218,12 +218,17 @@ struct BladeRow
     σ = σ_W·[1 − ((r₁/r₂ − ε)/(1 − ε))³].
   - r₁ et r₂ sont les rayons de la ligne de courant au BA et au BF, à l'itération
     courante.
-- **Application.** Le glissement s'ajoute à l'angle imposé dans la rangée,
-  progressivement de 0 au BA à 1 au BF, comme la déviation de `BladeInfo::dev` :
-  tan β = tan κ − w·(1 − σ)·ωr/Vm, où w est la fraction de m entre le BA et le BF.
-  - Au BF, cela donne Vu₂ = σU₂ + Vm₂ tan κ₂.
-  - Vm est celui de l'itération courante (retardé, comme la corrélation de déviation
-    existante).
+- **Application.** Le glissement est un écart d'angle au BF, réparti dans la rangée
+  de 0 au BA à 1 au BF, comme la déviation de `BladeInfo::dev`.
+  - Au BF : tan β₂ = tan κ₂ − (1 − σ)·U₂/Vm₂, d'où Vu₂ = σU₂ + Vm₂ tan κ₂.
+  - Dans la rangée : β = κ + w·(β₂ − κ₂), où w est la fraction de m entre le BA et
+    le BF.
+  - Vm₂ est celui de l'itération précédente (retardé, comme la corrélation de
+    déviation existante). Vu₂ est exact à convergence.
+  - Une première forme, tan β = tan κ − w·(1 − σ)·ωr/Vm avec le Vm local, a été
+    écartée. Le terme en 1/Vm, grand en pied au milieu du coude (Vm ≈ 30 m/s), fait
+    osciller la solution : à σ = 0,85, le cas ne converge plus en 3000 itérations.
+    L'écart pris au BF converge en ~270 itérations, comme sans glissement.
   - Dans le solveur, c'est `BladeInfo::slip(l, r₁, r₂)` → σ.
 - **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
   agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
@@ -298,7 +303,7 @@ struct BladeRow
    centrifuge.
 6. Révision après relecture : champs nouveaux en fin de struct, refus d'une station par
    défaut qui sort du canal, contrôle de cos(φ + γ), φ déroulé. Tests : coude, bord
-   couché refusé, canal de retour (courbure d'arcs concentriques sur un tour).
+   couché refusé, canal de retour (courbure d'arcs concentriques sur un demi-tour).
 7. Glissement (`Slip`, Wiesner, `splitter_count`). Tests : facteur donné, Wiesner sur
    le centrifuge, effet du splitter.
 
@@ -328,6 +333,24 @@ Chaque étape est un commit de `feat/radial-channel`.
 - **Aube-à-aube** sur la ligne médiane, de l'entrée axiale au diffuseur radial (φ
   jusqu'à 89,8°) : il converge en gardant le débit, et la condition de Kutta se ferme à
   1,7° au-delà de l'angle métal.
+- **Contrôles (étape 6) :** le coude du centrifuge passe cos(φ + γ) > 0,5 ; le bord
+  couché (cos = 0,27) est refusé. Dans le canal de retour (demi-tour sur des arcs
+  concentriques de rayons 0,2 et 0,4), φ va de 90° à 270° sans saut. La courbure vaut
+  1/R aux parois à 2 % près.
+  - Bogue trouvé et corrigé : deux stations sur une même droite sans se recouvrir
+    (l'entrée et la sortie du demi-tour) étaient vues comme croisées.
+- **Glissement (étape 7)**, roue à 80 000 tr/min en incompressible, 85 m/s :
+
+  | Cas | σ (moyeu, milieu, carter) | Travail (J/kg) |
+  |---|---|---|
+  | sans glissement | 1 | 136 600 |
+  | Wiesner, Z = 12 | 0,837, 0,837, 0,826 | 107 700 (−21 %) |
+  | Wiesner, Z = 12 + 12 splitters | 0,899 | 118 900 (−13 %) |
+
+  - Au carter, r₁/r₂ = 0,66 dépasse ε : la correction du rapport des rayons
+    s'applique.
+  - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge en ~270
+    itérations dans les trois cas.
 - **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`
   ni `Mf`. Sans `setRotationSpeed`, la convergence changeait d'un calcul à l'autre.
 

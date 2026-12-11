@@ -1351,3 +1351,89 @@ TEST_CASE("meridionalapi.return_channel_curvature")
     CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.3, 1.}, {-0.2, 1.}));
     CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.2, 1.}, {-0.2, 1.}));
 }
+
+TEST_CASE("meridionalapi.slip")
+{
+    // The centrifugal impeller at its design speed with slip at the trailing edge:
+    // Vu2 = sigma U2 + Vm2 tan(kappa2), a given factor or Wiesner's (Z = 12, then
+    // 12 + 12 splitters), and less work than without slip.
+    using yams::tests::centrifugal_r2;
+    auto solve = [](std::optional<yams::api::Slip> slip, size_t splitters)
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].slip = slip;
+        pb.rows[0].splitter_count = splitters;
+        auto res = yams::api::solve(pb);
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        return res;
+    };
+    const double omega = 80000. * std::numbers::pi / 30.;
+    // the work on each stream line, from the leading to the trailing edge
+    auto work = [](const yams::api::Result &res)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const auto [i_le, i_te] = res.rows[0];
+        std::vector<double> w;
+        for (size_t j = 0; j < g.nCols(); j++)
+            w.push_back(g(i_te, j).H - g(i_le - 1, j).H);
+        return w;
+    };
+    // sigma on each stream line from the solution: (Vu2 - Vm2 tan(kappa2)) / U2
+    auto sigma = [omega](const yams::api::Result &res)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const auto i_te = res.rows[0].i_te;
+        std::vector<double> s;
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            const auto &p = g(i_te, j);
+            s.push_back((p.Vu - p.Vm * std::tan(p.k)) / (omega * p.y));
+        }
+        return s;
+    };
+
+    const auto none = solve(std::nullopt, 0);
+    for (double s : sigma(none))
+        CHECK(s == doctest::Approx(1.).epsilon(1e-9));
+
+    // a given factor, varying along the span
+    const auto given = solve(yams::api::Slip{[](double l) { return 0.85 + 0.05 * l; }}, 0);
+    {
+        const auto &g = *given.solver_case.gi->g;
+        const auto s = sigma(given);
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            const double l = g(given.rows[0].i_te, j).l / g(given.rows[0].i_te, g.nCols() - 1).l;
+            CHECK(s[j] == doctest::Approx(0.85 + 0.05 * l).epsilon(1e-4));
+        }
+    }
+
+    // Wiesner's
+    const auto wiesner = solve(yams::api::Slip{}, 0);
+    const auto wiesner_split = solve(yams::api::Slip{}, 12);
+    const auto w0 = work(none), w1 = work(wiesner), w2 = work(wiesner_split);
+    const auto s1 = sigma(wiesner), s2 = sigma(wiesner_split);
+    {
+        const auto &g = *wiesner.solver_case.gi->g;
+        const auto [i_le, i_te] = wiesner.rows[0];
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            CAPTURE(j);
+            const auto &out = g(i_te, j);
+            REQUIRE(out.y == doctest::Approx(centrifugal_r2));
+            CHECK(s1[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 12., g(i_le, j).y, out.y)).epsilon(1e-4));
+            // about 0.85 for 12 blades backswept at 30 deg
+            CHECK(s1[j] > 0.8);
+            CHECK(s1[j] < 0.9);
+            // more blades, less slip; the work between
+            CHECK(s2[j] > s1[j]);
+            CHECK(w1[j] < w2[j]);
+            CHECK(w2[j] < w0[j]);
+        }
+    }
+}

@@ -353,20 +353,32 @@ namespace yams
                 // apply deviation
                 auto iB = g(i, j).iB;
                 T dev{};
-                if(iB>=0)
+                const BladeInfo<T> *bld = iB >= 0 ? &solver_case.bld_info_lst[iB] : nullptr;
+                // the share of the row from its leading edge, along the stream line
+                const T w = (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
+                if(bld && bld->dev)
                 {
-                    auto bld_info = solver_case.bld_info_lst[iB];
-                    if(bld_info.dev)
-                    {
-                        dev = bld_info.dev(g(i, j).l / g(i, nj - 1).l);
-                        dev *= (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
-                    }
+                    dev = bld->dev(g(i, j).l / g(i, nj - 1).l);
+                    dev *= w;
                 }
                 if(g(i, j).omg>0.)
                 {
                     dev = -dev;
                 }
                 g(i, j).bet = g(i, j).k + dev; 
+                // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
+                // with the Vm2 of the previous iteration, its deviation from k2 taken
+                // through the row as the deviation above
+                if (bld && bld->slip)
+                {
+                    const auto &te = g(i2, j);
+                    if (te.Vm > 0.)
+                    {
+                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l, g(i1, j).y, te.y);
+                        const T bet2 = atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm);
+                        g(i, j).bet += w * (bet2 - te.k);
+                    }
+                }
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
             compute_gas_properties(solver_case,i); // needed for span grad

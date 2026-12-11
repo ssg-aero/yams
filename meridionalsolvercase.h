@@ -101,6 +101,10 @@ namespace yams
         std::function<T(T)> max_cam_pos;
         std::function<T(T)> max_thickness;
         bool compute_dev{false};
+        /// Slip factor sigma(l, r1, r2) at the trailing edge (DIRECT mode), l the
+        /// relative span, r1 and r2 the stream line's radii at the leading and
+        /// trailing edges: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
+        std::function<T(T, T, T)> slip;
     };
 
     enum class MeridionalBC

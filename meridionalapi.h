@@ -41,6 +41,36 @@ namespace yams::api
     using Curve2d = gbs::BSCurve<double, 2>;
 
     /// Blade row: its edges at constant z, or along their meridional traces
+    /// The slip at a row's trailing edge (an impeller's flow leaving under its metal
+    /// angle): Vu2 = sigma U2 + Vm2 tan(kappa2), with U2 = omega r2 and kappa2 the
+    /// metal angle at the trailing edge. Applied through the row as its deviation is,
+    /// from nothing at the leading edge to all of it at the trailing edge.
+    struct Slip
+    {
+        /// sigma(l), l in [0, 1] from hub to shroud; when not given, Wiesner's model
+        /// (wiesner_slip), a model for radial impellers
+        std::function<double(double)> factor;
+    };
+
+    /// Wiesner's slip factor (1967): sigma = 1 - sqrt(cos kappa2) / Z^0.7, kappa2 the
+    /// trailing edge's metal angle from the meridional direction, Z the blade count.
+    /// Corrected for the radius ratio r1 / r2 of the stream line's leading and
+    /// trailing edges when over eps = exp(-8.16 cos kappa2 / Z):
+    /// sigma (1 - ((r1 / r2 - eps) / (1 - eps))^3).
+    /// A model of radial impellers: near r1 / r2 = 1 (an axial rotor) the
+    /// correction takes sigma to 0.
+    inline double wiesner_slip(double kappa2, double z, double r1, double r2)
+    {
+        const double c = std::cos(kappa2);
+        const double sigma = 1. - std::sqrt(std::max(c, 0.)) / std::pow(z, 0.7);
+        const double eps = std::exp(-8.16 * c / z);
+        const double ratio = r2 > 0. ? r1 / r2 : 1.;
+        if (ratio <= eps)
+            return sigma;
+        const double x = (ratio - eps) / (1. - eps);
+        return sigma * (1. - x * x * x);
+    }
+
     struct BladeRow
     {
         std::string name;
@@ -58,6 +88,13 @@ namespace yams::api
         /// prolonged along its end's tangent.
         std::optional<Curve2d> le_trace;
         std::optional<Curve2d> te_trace;
+        // (the fields below came after the others: kept last, for designated
+        // initializers written for the earlier ones)
+        std::optional<Slip> slip;  ///< none: the flow leaves at the metal angle
+        /// Splitter blades (an equivalent blade: the same camber, between the full
+        /// blades): they count in the slip model's blade count, Z = blade_count +
+        /// splitter_count, and nowhere else (no blockage is modelled)
+        size_t splitter_count{};
     };
 
     /// Inlet conditions as functions of the relative span l in [0, 1] (hub to shroud).
@@ -896,6 +933,17 @@ namespace yams::api
             b.z_ = row.blade_count;
             b.mode = MeridionalBladeMode::DIRECT;
             b.k = row.metal_angle;
+            if (row.slip)
+            {
+                if (row.slip->factor)
+                    b.slip = [f = row.slip->factor](double l, double, double) { return f(l); };
+                else
+                {
+                    const double z = double(row.blade_count + row.splitter_count);
+                    b.slip = [k = row.metal_angle, z](double l, double r1, double r2)
+                    { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
+                }
+            }
             blades.push_back(b);
             stations.push_back({size_t(b.i1), size_t(b.i2)});
         }
