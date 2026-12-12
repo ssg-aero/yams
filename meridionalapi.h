@@ -182,8 +182,8 @@ namespace yams::api
         /// channel. Take it for a centrifugal impeller whose walls end radial with z
         /// still increasing (Auto would spread its stations by z, crowding them where
         /// the walls turn radial): on Turbo Blade Forge's template not prolonged,
-        /// the least cos(phi + gamma) 0.88 instead of 0.70, 495 iterations instead
-        /// of 699.
+        /// with Wiesner's slip and the default options, the least cos(phi + gamma)
+        /// 0.88 instead of 0.70, 262 iterations instead of 458.
         ArcLength,
     };
 

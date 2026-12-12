@@ -198,10 +198,13 @@ en fin de struct.
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux, ou sur demande (`StationSpacing::ArcLength`).
   Elle est préférable sur une roue centrifuge dont les carters finissent radiaux à z
-  encore croissant : sur le gabarit de tbf non prolongé, cos(φ + γ) minimal 0,88 au
-  lieu de 0,70, 495 itérations au lieu de 699. Rotor 37 donné par ses pieds {0, 0} /
-  {1, 1} redonne le même calcul au bit près (avant ce découplage, Vm bougeait de 2e-5
-  et il fallait 191 itérations au lieu de 189).
+  encore croissant : sur le gabarit de tbf non prolongé, avec Wiesner et les options
+  par défaut (`MeridionalGradient::Auto`), cos(φ + γ) minimal 0,88 au lieu de 0,70,
+  262 itérations au lieu de 458 (255 au lieu de 456 sans les termes du gradient
+  méridien). Rotor 37 donné par ses pieds {0, 0} / {1, 1} redonne le même calcul au
+  bit près, en 110 itérations (avant ce découplage, et avant la relaxation de
+  `fix/relaxation-stations`, Vm bougeait de 2e-5 et il fallait 191 itérations au lieu
+  de 189).
   - Cette identité au bit près vaut pour le **méridien** seulement. L'aube-à-aube ne
     l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
     (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
@@ -222,8 +225,9 @@ en fin de struct.
   - pour un canal qui devient radial (centrifuge), passer
     `Options::station_spacing = StationSpacing::ArcLength` : `Auto` y garde la
     répartition en z tant que z croît, et serre les stations là où les carters
-    tournent. Sur le gabarit centrifuge non prolongé, cos(φ + γ) minimal 0,88 au lieu
-    de 0,70, et 495 itérations au lieu de 699 ;
+    tournent. Sur le gabarit centrifuge non prolongé, avec Wiesner et les options par
+    défaut, cos(φ + γ) minimal 0,88 au lieu de 0,70, et 262 itérations au lieu de
+    458 ;
   - trier les rangées par le pied de leur BA ;
   - remplacer le repli `zStart`/`zEnd` par les pieds des bords (`BladeRow::le` /
     `te`, § 2.3). En abscisse curviligne, un bord sans trace ni pieds est la droite
