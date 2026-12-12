@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -971,6 +972,127 @@ namespace yams
         }
     }
 
+    namespace detail
+    {
+        /// Derivative at x[1] of the parabola through (x[k], f[k]), k = 0, 1, 2: the
+        /// second order derivative on uneven points, one-sided when x[1] is not
+        /// between the others.
+        template <typename T>
+        T derivative_3(const std::array<T, 3> &x, const std::array<T, 3> &f, size_t at)
+        {
+            T d{};
+            for (size_t a = 0; a < 3; a++)
+            {
+                // the derivative of the Lagrange basis polynomial a at x[at]
+                T l{};
+                for (size_t b = 0; b < 3; b++)
+                {
+                    if (b == a)
+                        continue;
+                    T p = 1. / (x[a] - x[b]);
+                    for (size_t c = 0; c < 3; c++)
+                        if (c != a && c != b)
+                            p *= (x[at] - x[c]) / (x[a] - x[c]);
+                    l += p;
+                }
+                d += f[a] * l;
+            }
+            return d;
+        }
+
+        /// Derivative along stream line j at station i of f(i) over the stations
+        /// [i_beg, i_end] (at least two): second order, centred inside, one-sided at
+        /// their ends (first order with two stations).
+        template <typename T, typename F>
+        T derivative_m(const MeridionalGrid<T> &g, size_t i, size_t j, size_t i_beg, size_t i_end, F &&f)
+        {
+            if (i_end == i_beg + 1)
+                return (f(i_end) - f(i_beg)) / (g(i_end, j).m - g(i_beg, j).m);
+            const size_t i0 = i == i_beg ? i_beg : i == i_end ? i_end - 2 : i - 1;
+            const std::array<T, 3> x{g(i0, j).m, g(i0 + 1, j).m, g(i0 + 2, j).m};
+            const std::array<T, 3> v{f(i0), f(i0 + 1), f(i0 + 2)};
+            return derivative_3(x, v, i - i0);
+        }
+    }
+
+    /// The meridional gradients of the radial equilibrium along oblique stations
+    /// (SolverCase::use_meridional_grad), at every grid point:
+    /// - dlnVm_dm, d(ln Vm)/dm along the stream line, from continuity: the stream
+    ///   tube between the stream lines j - 1/2 and j + 1/2 carries a constant mass
+    ///   flow, rho Vm cos(phi + gamma) (2 pi - th) r dl/dj (f_mf), so
+    ///   d(ln Vm)/dm = -d ln(rho cos(phi + gamma) (2 pi - th) r dl/dj) / dm. It
+    ///   depends on the grid (and the density) only, exact once the stream lines
+    ///   carry the mass flow: the equilibrium then takes
+    ///   sin(phi + gamma) d(Vm^2 / 2)/dm = sin(phi + gamma) dlnVm_dm Vm^2 with the Vm
+    ///   it integrates, as the curvature term. (Taken from the previous iteration's
+    ///   Vm instead, the term makes the iterations diverge on fine grids: an error
+    ///   of wave number k_m along the stream lines comes back multiplied by about
+    ///   sin(phi + gamma) k_m / k_l.)
+    /// - ds_dm, the entropy's gradient along the stream line;
+    /// - drtb_dm, d(r tan(beta))/dm, on the stations of a blade row whose beta is
+    ///   imposed, past its leading edge (beta jumps there, from the incoming flow's
+    ///   to the blade's); 0 elsewhere;
+    /// - domgr2_dm, d(omega r^2)/dm, on the same stations;
+    /// - drVu_dm, d(r Vu)/dm.
+    /// Second order differences along the stream lines, one-sided at the first and
+    /// last stations and at the rows' edges.
+    /// @throw SolverDivergence where the stream tube's area is not positive or not
+    /// finite
+    template <typename T>
+    void compute_meridional_gradients(SolverCase<T> &solver_case)
+    {
+        auto &g = *solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        if (ni < 2 || nj < 2)
+            return;
+        // the rows' stations where beta is imposed (eq_bet: past the leading edge,
+        // whose beta is the incoming flow's), for d(r tan(beta))/dm; none with only
+        // one such station
+        std::vector<std::pair<size_t, size_t>> rows;
+        for (const auto &b : solver_case.bld_info_lst)
+            if (b.i1 >= 0 && b.i2 > b.i1 + 1 && size_t(b.i2) < ni)
+                rows.emplace_back(size_t(b.i1 + 1), size_t(b.i2));
+        auto row_of = [&rows](size_t i) -> std::optional<std::pair<size_t, size_t>>
+        {
+            for (const auto &r : rows)
+                if (i >= r.first && i <= r.second)
+                    return r;
+            return std::nullopt;
+        };
+        detail::par_for(nj, [&](const auto &j)
+        {
+            // the stream tube's area, its log
+            auto ln_area = [&g, j, nj](size_t i)
+            {
+                const auto &p = g(i, j);
+                const size_t ja = j > 0 ? j - 1 : 0, jb = j + 1 < nj ? j + 1 : nj - 1;
+                const T dl_dj = (g(i, jb).l - g(i, ja).l) / T(jb - ja);
+                const T a = p.rho * p.cgp * (2. * std::numbers::pi_v<T> - p.th_) * p.y * dl_dj;
+                if (!(a > 0.) || !std::isfinite(a))
+                    throw SolverDivergence("a stream tube's area is not positive on station " + std::to_string(i) + " at stream line " +
+                                           std::to_string(j));
+                return std::log(a);
+            };
+            std::vector<T> la(ni);
+            for (size_t i = 0; i < ni; i++)
+                la[i] = ln_area(i);
+            for (size_t i = 0; i < ni; i++)
+            {
+                auto &p = g(i, j);
+                p.dlnVm_dm = -detail::derivative_m<T>(g, i, j, 0, ni - 1, [&la](size_t k) { return la[k]; });
+                p.ds_dm = detail::derivative_m<T>(g, i, j, 0, ni - 1, [&g, j](size_t k) { return g(k, j).s; });
+                p.drVu_dm = detail::derivative_m<T>(g, i, j, 0, ni - 1, [&g, j](size_t k) { return g(k, j).y * g(k, j).Vu; });
+                const auto r = row_of(i);
+                p.drtb_dm = r ? detail::derivative_m<T>(g, i, j, r->first, r->second,
+                                                        [&g, j](size_t k) { return g(k, j).y * std::tan(g(k, j).bet); })
+                              : T{};
+                p.domgr2_dm = r ? detail::derivative_m<T>(g, i, j, r->first, r->second,
+                                                          [&g, j](size_t k) { return g(k, j).omg * g(k, j).y * g(k, j).y; })
+                                : T{};
+            }
+        });
+    }
+
     template <typename T>
     auto curvature_solver(SolverCase<T> &solver_case)
     {
@@ -1055,66 +1177,10 @@ namespace yams
           try
           {
             // integrate radial eq equation and update gas properties
-            size_t grad_count{};
-            size_t max_grd_count = solver_case.use_meridional_grad ? 10 : 1;
-            while(grad_count < max_grd_count) // TODO add criteria
-            {
-                compute_vm_distribution(solver_case, tol_rel_mf, eps, true, 0 );
-                // compute_vm_distribution2(solver_case, tol_rel_mf, eps, true);
-                if(solver_case.use_meridional_grad)
-                {
-                    detail::par_for(ni, // update meridional gradients
-                        [&](const auto &i){
-                            for (size_t j{}; j < nj; j++)
-                            {
-                                // if(i==0 || i == ni-1)
-                                // {
-                                //     g(i, j).dsqVm_dm_2 = 0.;
-                                //     g(i, j).ds_dm      = 0.;
-                                // }
-                                // else
-                                // {
-                                //     g(i, j).dsqVm_dm_2 = D1_O2_dx1(g, g_metrics, i, j, gi.d_ksi, gi.d_eth, f_sqVmq2);
-                                //     g(i, j).ds_dm      = D1_O2_dx1(g, g_metrics, i, j, gi.d_ksi, gi.d_eth, f_S_);
-                                //     g(i,j).drtb_dm     = D1_O2_dx1(g, g_metrics, i, j, gi.d_ksi, gi.d_eth, f_rTanBeta);
-                                //     g(i,j).drVu_dm     = D1_O2_dx1(g, g_metrics, i, j, gi.d_ksi, gi.d_eth, f_rVu);
-                                // }
-                                // if(i==0)
-                                // {
-                                //     // g(i, j).dsqVm_dm_2 = 0.;
-                                //     g(i, j).dsqVm_dm_2 = ( f_sqVmq2(g(i+1 , j)) - f_sqVmq2(g(i, j)) / (g(i+1, j).m -  g(i, j).m) );
-                                //     g(i, j).ds_dm      = 0.;
-                                // }
-
-                                // else if( i == ni-1)
-                                // {
-                                //     g(i, j).dsqVm_dm_2 = ( f_sqVmq2(g(i , j)) - f_sqVmq2(g(i-1, j)) / (g(i, j).m -  g(i-1, j).m) );
-                                // }
-                                if(i==0 || i == ni-1)
-                                {
-                                    g(i, j).dsqVm_dm_2 = 0.;
-                                    g(i, j).ds_dm      = 0.;
-                                    g(i,j).drtb_dm     = 0.;
-                                    g(i,j).drVu_dm     = 0.;
-                                }
-                                else
-                                {
-                                    auto dm1 =  g(i+1, j).m -  g(i, j).m;
-                                    auto dm2 =  g(i, j).m -  g(i-1, j).m;
-                                    const auto &gp1 = g(i+1, j);
-                                    const auto &gp2 = g(i , j);
-                                    const auto &gp3 = g(i-1, j);
-                                    g(i, j).dsqVm_dm_2 = ( ( f_sqVmq2(gp1) - f_sqVmq2(gp2) ) / dm1 + ( f_sqVmq2(gp2) - f_sqVmq2(gp3) )/dm2 )/2;
-                                    g(i, j).ds_dm      = ( ( f_S_(gp1) - f_S_(gp2) ) / dm1 + ( f_S_(gp2) - f_S_(gp3) )/dm2 )/2;
-                                    g(i,j).drtb_dm     = ( ( f_rTanBeta(gp1) - f_rTanBeta(gp2) ) / dm1 + ( f_rTanBeta(gp2) - f_rTanBeta(gp3) )/dm2 )/2;
-                                    g(i,j).drVu_dm     = ( ( f_rVu(gp1) - f_rVu(gp2) ) / dm1 + ( f_rVu(gp2) - f_rVu(gp3) )/dm2 )/2;
-                                }
-                            }
-                        }
-                    );
-                }
-                grad_count++;
-            }
+            // the meridional gradients from the current grid, then Vm along the stations
+            if (solver_case.use_meridional_grad)
+                compute_meridional_gradients(solver_case);
+            compute_vm_distribution(solver_case, tol_rel_mf, eps, true, 0 );
             // compute_vm_distribution2(solver_case, tol_rel_mf, eps, true);
             if( !solver_case.relocate )
             {

@@ -187,6 +187,25 @@ namespace yams::api
         ArcLength,
     };
 
+    /// The radial equilibrium's terms in the meridional gradient of Vm along oblique
+    /// stations (Options::meridional_gradient).
+    enum class MeridionalGradient
+    {
+        /// On when the initial grid has a station crossed under
+        /// Options::warn_crossing_cos (0.9): a radial or bent channel, oblique
+        /// edges, a hub cone. Off otherwise: an axial channel's results unchanged,
+        /// bit for bit, including what the terms would change there (Rotor 37's
+        /// total pressure ratio +0.3 %, doc/design/meridional-gradient.md, 4.2).
+        /// A run that diverges with the terms is run again without them, from the
+        /// same initial state: the result is the second run's, warned
+        /// (Result::warnings).
+        Auto,
+        /// Always, a divergence returned as it is. The terms can make a blade row
+        /// with close stations diverge (doc/design/meridional-gradient.md, 6).
+        On,
+        Off,  ///< never: the stations taken as normal to the stream lines
+    };
+
     struct Options
     {
         size_t n_streams{11};       ///< stream lines from hub to shroud (>= 3)
@@ -229,19 +248,39 @@ namespace yams::api
         /// meridional velocity's component normal to the station, at least this on
         /// the initial grid (0.3: stations at most 72.5 deg off the normal to the
         /// stream lines), else make_case refuses the case. Below it the mass flow and
-        /// the stream lines' relocation are ill-conditioned.
+        /// the stream lines' relocation are ill-conditioned: a radial diffuser no
+        /// longer converges in 2000 iterations at 0.37 at 61 stations, with or
+        /// without meridional_gradient.
         double min_crossing_cos{0.3};
-        /// Below this cos(phi + gamma) on the solution's grid, a warning
-        /// (Result::warnings): the solver does not integrate the terms of the radial
-        /// equilibrium in the meridional gradient of Vm along an oblique station
-        /// (doc/design/radial-channel.md, 1). Negligible in an axial channel, they
-        /// are not where Vm falls as 1 / r: on a radial diffuser, Vm r is wrong by
-        /// 4.9 % at cos(phi + gamma) = 0.894 and by 9.4 % at 0.707.
+        /// Under this cos(phi + gamma) on the initial grid, MeridionalGradient::Auto
+        /// takes the meridional gradient's terms. Without them, a warning under it
+        /// on the solution's grid (Result::warnings): Vm r about 5 % off there on a
+        /// radial diffuser.
         double warn_crossing_cos{0.9};
         /// How the stations are spread along the walls (StationSpacing): by z by
         /// default when z increases along both walls, whether the inlet and outlet
         /// stations are given or not.
         StationSpacing station_spacing{StationSpacing::Auto};
+        /// The radial equilibrium's terms in the meridional gradient of Vm along
+        /// oblique stations (SolverCase::use_meridional_grad,
+        /// compute_meridional_gradients; doc/design/meridional-gradient.md). Without
+        /// them the stations are taken as normal to the stream lines: negligible in
+        /// an axial channel, Vm changing little along the stream lines, wrong where
+        /// Vm falls as 1 / r: on a radial diffuser, Vm r off by 4.9 % at
+        /// cos(phi + gamma) = 0.894 and by 9.4 % at 0.707 (0.04 % and 0.10 % with
+        /// them, at 21 stations). Auto by default: on only for a channel whose
+        /// initial grid is crossed under warn_crossing_cos, an axial channel's
+        /// results the same as without them, bit for bit; a run diverging with them
+        /// run again without (MeridionalGradient::Auto). Result::solver_case
+        /// .use_meridional_grad says whether the result has them.
+        MeridionalGradient meridional_gradient{MeridionalGradient::Auto};
+        /// With the meridional gradient's terms, a warning under this
+        /// cos(phi + gamma) on the solution's grid (Result::warnings): the
+        /// iterations slow down (a radial diffuser at 0.45 takes 512 iterations at
+        /// 61 stations against 52 at 0.89) and stop converging towards 0.37, the
+        /// flow staying right where the run converges (Vm r within 0.2 % on that
+        /// diffuser at 0.45).
+        double warn_crossing_cos_with_gradient{0.5};
     };
 
     using yams::default_relax_constant;
@@ -265,15 +304,16 @@ namespace yams::api
      * trace or feet (z_le, z_te) is then the station of constant z, which each wall
      * must reach once.
      *
-     * Oblique stations: the solver does not integrate the radial equilibrium's terms
-     * in the meridional gradient of Vm (sin(phi + gamma) d(Vm^2 / 2) / dm, and those
-     * in ds / dm) along a station that is not normal to the stream lines
-     * (GridInfo::use_meridional_grad, experimental, is not used). Negligible in an
-     * axial channel, where Vm changes little along the stream lines, they are not in
-     * a radial part, Vm falling as 1 / r: on a radial diffuser Vm r is wrong by 4.9 %
-     * along stations at cos(phi + gamma) = 0.894 and by 9.4 % at 0.707, the run
-     * converging. Keep the stations close to normal to the flow there (edge traces,
-     * Station feet); solve warns under Options::warn_crossing_cos (Result::warnings).
+     * Oblique stations: the radial equilibrium along a station that is not normal to
+     * the stream lines takes the meridional gradient of Vm, from the stream tubes'
+     * areas, and the blade force's meridional component (Options::
+     * meridional_gradient, doc/design/meridional-gradient.md): on a radial diffuser,
+     * Vm r within 0.1 % along stations at cos(phi + gamma) = 0.707, the error going
+     * as the stations' spacing. They are taken by default (MeridionalGradient::Auto)
+     * when the initial grid has a station crossed under Options::warn_crossing_cos,
+     * not in an axial channel. The iterations slow down on very oblique stations:
+     * solve warns under Options::warn_crossing_cos_with_gradient (Result::warnings),
+     * make_case refuses under Options::min_crossing_cos.
      */
     struct Problem
     {
@@ -330,6 +370,9 @@ namespace yams::api
     struct Result
     {
         Status status{Status::NotConverged};
+        /// The iterations of the run whose result this is: after a run again
+        /// without the meridional gradient's terms (MeridionalGradient::Auto), the
+        /// second run's only (the first's are in Result::warnings).
         size_t iterations{};
         /// Smallest spacing of a station on the initial grid, relative to the span
         /// there: the geometric mean of its distances to the stations before and
@@ -367,16 +410,23 @@ namespace yams::api
         SolverCase<double> solver_case;     ///< solved case: solver_case.gi->g(i, j), i station, j stream line
         /// What makes a result less accurate without making it wrong, one sentence
         /// each, to show as they are; empty for none. The status does not change.
-        /// - stations crossed under Options::warn_crossing_cos (how many points, the
-        ///   least value and where);
+        /// - stations crossed under Options::warn_crossing_cos without the meridional
+        ///   gradient's terms (Vm off), under warn_crossing_cos_with_gradient with
+        ///   them (slow iterations): how many points, the least value and where;
         /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
         ///   wiesner_ratio_warning;
         /// - Wiesner's slip with Slip::centrifugal_only on a row whose r1 / r2 is
-        ///   over wiesner_ratio_warning: no slip there.
+        ///   over wiesner_ratio_warning: no slip there;
+        /// - a run diverged with the meridional gradient's terms in
+        ///   MeridionalGradient::Auto, run again without them (this result).
         std::vector<std::string> warnings;
     };
 
-    /// Progress callback (iteration, residual max, residual mean); return false to cancel.
+    /// Progress callback (iteration, residual max, residual mean); return false to
+    /// cancel. The iteration counts on through a run again without the meridional
+    /// gradient's terms (MeridionalGradient::Auto): the second run's first is the
+    /// first run's last plus one, so a progress bar does not go back, and can go
+    /// past Options::max_geom (each run has max_geom iterations at most).
     using Progress = std::function<bool(size_t, double, double)>;
 
     namespace detail
@@ -1287,6 +1337,15 @@ namespace yams::api
         sc.gi->curvature = opt.curvature;
         sc.gi->curvature_blend = opt.curvature_blend;
         sc.gi->min_crossing_cos = opt.min_crossing_cos;
+        // the meridional gradient's terms: Auto, on when a station of the initial
+        // grid is crossed under warn_crossing_cos
+        {
+            double c_min = 1.;
+            for (const auto &gp : *sc.gi->g)
+                c_min = std::min(c_min, gp.cgp);
+            sc.use_meridional_grad = opt.meridional_gradient == MeridionalGradient::On ||
+                                     (opt.meridional_gradient == MeridionalGradient::Auto && c_min < opt.warn_crossing_cos);
+        }
         // the density follows the flow from the first iteration: held until the
         // stream lines settle (the solver's default), a run that stalls before
         // that never converges (a flow near choke downstream of a rotor)
@@ -1354,6 +1413,32 @@ namespace yams::api
         curvature_solver(sc);
         sc.on_iteration = nullptr; // do not keep a reference to the callback
 
+        // Auto: a run diverging with the meridional gradient's terms is run again
+        // without them, from the same initial state (they can make a blade row with
+        // close stations diverge, doc/design/meridional-gradient.md, 6)
+        if (pb.options.meridional_gradient == MeridionalGradient::Auto && sc.use_meridional_grad && !sc.cancelled)
+        {
+            const auto &gd = *sc.gi->g;
+            const bool finite = std::all_of(gd.begin(), gd.end(), [](const auto &gp)
+                                            { return std::isfinite(gp.Vm) && std::isfinite(gp.Ps) && std::isfinite(gp.Ts) && std::isfinite(gp.Vu); });
+            if (sc.diverged || !finite)
+            {
+                auto off = pb;
+                off.options.meridional_gradient = MeridionalGradient::Off;
+                // the progress goes on from the first run's iterations
+                const size_t n_first = sc.log.delta_pos_max.size();
+                Progress shifted;
+                if (progress)
+                    shifted = [&progress, n_first](size_t it, double r_max, double r_moy) { return progress(n_first + it, r_max, r_moy); };
+                auto rerun = solve(off, shifted);
+                rerun.warnings.insert(rerun.warnings.begin(),
+                                      std::format("diverged with the meridional gradient's terms (Options::meridional_gradient Auto) "
+                                                  "after {} iterations ({}): run again without them, this result is without them",
+                                                  sc.log.delta_pos_max.size(), sc.divergence.empty() ? "values not finite" : sc.divergence));
+                return rerun;
+            }
+        }
+
         res.iterations = sc.log.delta_pos_max.size();
         res.divergence = sc.divergence;
         res.residual_max = sc.log.delta_pos_max;
@@ -1374,10 +1459,12 @@ namespace yams::api
         // warnings: oblique stations, Wiesner's slip near its limit
         {
             size_t n_oblique = 0, i_min = 0, j_min = 0;
+            const bool grad = sc.use_meridional_grad;
+            const double warn_cos = grad ? pb.options.warn_crossing_cos_with_gradient : pb.options.warn_crossing_cos;
             for (size_t i = 0; i < g.nRows(); i++)
                 for (size_t j = 0; j < g.nCols(); j++)
                 {
-                    if (g(i, j).cgp < pb.options.warn_crossing_cos)
+                    if (g(i, j).cgp < warn_cos)
                         n_oblique++;
                     if (g(i, j).cgp < g(i_min, j_min).cgp)
                         i_min = i, j_min = j;
@@ -1385,9 +1472,12 @@ namespace yams::api
             if (n_oblique > 0)
                 res.warnings.push_back(std::format(
                     "{} points where the flow crosses its station at cos(phi + gamma) under {}, the least {:.3f} at station {}, "
-                    "stream line {}: along oblique stations Vm misses the terms of its meridional gradient (Vm r about 5 % "
-                    "off at 0.9 on a radial diffuser)",
-                    n_oblique, pb.options.warn_crossing_cos, g(i_min, j_min).cgp, i_min, j_min));
+                    "stream line {}: {}",
+                    n_oblique, warn_cos, g(i_min, j_min).cgp, i_min, j_min,
+                    grad ? "the iterations slow down along very oblique stations and stop converging towards 0.37"
+                         : "without the meridional gradient's terms, Vm r is about 5 % off at 0.9 on a radial diffuser "
+                           "(Options::meridional_gradient On takes them, but can diverge in a blade row with close stations: "
+                           "doc/design/meridional-gradient.md, 6)"));
             const size_t nj = g.nCols();
             auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
             for (size_t r = 0; r < pb.rows.size() && r < res.rows.size(); r++)

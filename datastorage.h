@@ -150,10 +150,11 @@ namespace yams
 
         T Vm  = 0.;
         // T Vm_pre  = 0.;
-        T dsqVm_dm_2 = 0.;
+        T dlnVm_dm = 0.; // d(ln Vm) / dm along the stream line, from its stream tube's area (compute_meridional_gradients)
         T ds_dm = 0.;
         T drtb_dm =0.; // d(r * tan(beta)) / dm
         T drVu_dm = 0.;
+        T domgr2_dm = 0.; // d(omega r^2) / dm along the stream line inside a blade row (compute_meridional_gradients)
         T dH_dl =0.;
         T dI_dl =0.;
         T dS_dl =0.;

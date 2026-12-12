@@ -96,8 +96,23 @@ namespace yams
 
         auto F1 = cb * cb * (dI_dl - gp.Ts *dS_dl) / ce;
         auto F2 = cb * gp.sgp + te * sb;
-        auto F3 = cb * ( gp.dsqVm_dm_2 +  cb * cb * gp.Ts * gp.ds_dm );
-        return F1 + F2 * F3;
+        // the losses' force, along -W, T ds/dm cos(beta) strong: with the blade's
+        // force normal to W, which takes its tangential component, a meridional
+        // force of -T ds/dm (sin^2 + cos^2), multiplied by cos^2(beta) as the rest
+        // (cos^4(beta) before: the cos^2(beta) of the duct taken twice)
+        auto F3 = cb * gp.Ts * gp.ds_dm;
+        // the meridional gradient along an oblique station (SolverCase::
+        // use_meridional_grad, 0 without): the flow's own, sin(phi + gamma)
+        // d(Vm^2 / 2)/dm, and the blade force's meridional component, normal to W:
+        // f_m = -tan(beta) (Vm / r) d(r Vu)/dm, d(r Vu)/dm = r tan(beta) dVm/dm +
+        // Vm d(r tan(beta))/dm + d(omega r^2)/dm. Solved for d(Vm^2 / 2)/dl, the
+        // first and the part of the second in dVm/dm sum to sin(phi + gamma)
+        // d(Vm^2 / 2)/dm (cos^2 + sin^2), the rest is multiplied by cos^2(beta)
+        // (doc/design/meridional-gradient.md).
+        const auto Vm = gp.Vm;
+        auto F4 = (gp.sgp + te * sb * cb) * Vm * Vm * gp.dlnVm_dm;
+        auto F5 = gp.y > 0. ? cb * cb * gp.sgp * tan(gp.bet) * Vm / gp.y * (Vm * gp.drtb_dm + gp.domgr2_dm) : 0.;
+        return F1 + F2 * F3 + F4 + F5;
     };
 
     inline auto G = [](const auto &gp)
@@ -134,7 +149,7 @@ namespace yams
 
         auto K1 = ( dH_qdl - gp.Ts * dS_qdl );
         auto K2 = gp.y > 0. ?  -gp.Vu / gp.y * drVu_dl : 0.;
-        auto K3 = sgp * gp.dsqVm_dm_2; 
+        auto K3 = sgp * gp.Vm * gp.Vm * gp.dlnVm_dm; // sin(phi + gamma) d(Vm^2 / 2)/dm
         auto K4 = (cb * sgp + te * sb) * gp.Ts * cb * gp.ds_dm;
         return K1 + K2 + K3 + K4;
     };

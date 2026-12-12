@@ -62,20 +62,23 @@ ne fait intervenir z en propre.
 
   Le calcul converge pourtant. Vm reste presque uniforme le long de la station au
   lieu de suivre 1/r.
-- Activer `use_meridional_grad` aggrave le résultat (15 % à 26,6°, divergence à 45°,
-  selon la vérification) : ce chemin, expérimental, est cassé, et ce défaut est
-  antérieur à la branche.
-- En attendant la décision sur la réparation de fond (dans cette PR ou dans une
-  suite) :
-  - le seuil de refus reste 0,3 : le centrifuge de tbf a des points à 0,88 ;
-  - sous `Options::warn_crossing_cos` (0,9), `solve` ajoute un avertissement à
-    `Result::warnings` : le nombre de points, la valeur minimale et sa position ;
-  - la doc de `Problem` le dit, et recommande des stations proches de la normale à
-    l'écoulement dans les parties radiales.
+- Activer l'ancien `use_meridional_grad` aggravait le résultat (12,8 % à 26,6°,
+  divergence à 45°) : ce chemin expérimental était cassé, et ce défaut est antérieur à
+  la branche.
+- **Réparé depuis, dans `fix/meridional-gradient`** (doc/design/meridional-gradient.md).
+  - L'API prend les termes par défaut quand la grille initiale a une station
+    traversée sous cos 0,9 (`Options::meridional_gradient`, `Auto`) : un canal axial
+    garde ses résultats au bit près.
+  - L'erreur tombe à 4e-4 et 1e-3 à 21 stations, et décroît comme l'espacement des
+    stations.
+  - Avec les termes, l'avertissement passe à cos 0,5 (itérations lentes) ; sans eux,
+    il reste à 0,9.
+  - Le refus reste à 0,3.
 
-**Conclusion : le travail est dans l'API (`make_case`) et dans l'aube-à-aube ; le cœur
-méridien n'a pas été retouché, mais il n'est exact en radial que sur des stations
-normales aux lignes de courant (ci-dessus).** Il est validé sur des cas radiaux (§ 4),
+**Conclusion : le travail est dans l'API (`make_case`) et dans l'aube-à-aube. Le cœur
+méridien n'a pas été retouché dans cette branche : il n'y était exact en radial que
+sur des stations normales aux lignes de courant (ci-dessus). Le gradient méridien a
+été réparé ensuite.** Il est validé sur des cas radiaux (§ 4),
 car il n'avait jamais tourné sur des stations axiales.
 
 ## 2. Forme de l'API proposée
