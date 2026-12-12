@@ -98,6 +98,11 @@ requirements:
     - rapidjson
     - tbb-devel
     - doctest
+  # vtk-io-ffmpeg is in host for VTK's CMake package only (see above): yams
+  # links nothing of it. A C++ application installs it itself (README.md).
+  ignore_run_exports:
+    from_package:
+      - vtk-io-ffmpeg
   run:
     - python
     # gbs and libiges declare no run_exports: yams links gbs-render and iges.
