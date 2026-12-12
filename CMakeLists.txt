@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.17.0)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-project(yams VERSION 0.2.0 LANGUAGES C CXX)
+project(yams VERSION 0.2.0 LANGUAGES CXX)
 
 #
 # c++ conf
@@ -138,7 +138,11 @@ vtk_module_autoinit(
     TARGETS yams
     MODULES ${VTK_LIBRARIES}
 )
-install(TARGETS yams)
+# the demonstration executable: not in the packages (the recipes turn it off)
+option(YAMS_INSTALL_DEMO "Install the yams demonstration executable" ON)
+if(YAMS_INSTALL_DEMO)
+    install(TARGETS yams)
+endif()
 
 #
 # yams::api, the header-only solver core (meridionalapi.h, no VTK), for C++

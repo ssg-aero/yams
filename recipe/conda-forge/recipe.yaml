@@ -22,6 +22,7 @@ build:
     # platform (and osx-arm64 is cross-compiled). Nothing else installed is
     # built for the build machine's CPU (the vectorized C++ tests are not
     # installed).
+    # YAMS_INSTALL_DEMO=OFF: the demonstration executable is not packaged.
     # YAMS_TESTS_PLOT=OFF: the C++ tests never open a VTK window.
     # The C++ tests (doctest) are built and run with ctest, like yams' CI,
     # except when cross-compiling (the target binaries cannot run here).
@@ -33,6 +34,7 @@ build:
           -D BUILD_TESTS:BOOL=${{ "FALSE" if build_platform != target_platform else "TRUE" }} \
           -D YAMS_TESTS_PLOT:BOOL=FALSE \
           -D YAMS_PYTHON_NATIVE:BOOL=FALSE \
+          -D YAMS_INSTALL_DEMO:BOOL=FALSE \
           -D Python3_EXECUTABLE="$PYTHON" \
           -D Python_EXECUTABLE="$PYTHON" \
           -D CMAKE_INSTALL_PREFIX=$PREFIX \
@@ -52,6 +54,7 @@ build:
           -D BUILD_TESTS:BOOL=TRUE ^
           -D YAMS_TESTS_PLOT:BOOL=FALSE ^
           -D YAMS_PYTHON_NATIVE:BOOL=FALSE ^
+          -D YAMS_INSTALL_DEMO:BOOL=FALSE ^
           -D Python3_EXECUTABLE="%PYTHON%" ^
           -D Python_EXECUTABLE="%PYTHON%" ^
           -D CMAKE_INSTALL_PREFIX=%LIBRARY_PREFIX% ^
