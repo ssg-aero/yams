@@ -1,7 +1,7 @@
 
 context:
-  version:  0.1.5
-  gbs_min_version: 0.5.0
+  version: 0.2.0
+  gbs_min_version: 0.7.0
 
 package:
   name: yams
@@ -15,7 +15,7 @@ extra:
   - url: conda-forge
 
 build:
-  number: 3
+  number: 0
 
 requirements:
   build:
@@ -36,11 +36,11 @@ requirements:
     # vtk-base 9.6 ships VTK-targets.cmake with hard references to
     # VTK::IOFFMPEG; this dep installs the matching .lib so configure passes.
     - vtk-io-ffmpeg
-    # gbs public headers (e.g. bscanalysis.h) include boost::math
-    # gauss_kronrod; header-only so libboost-headers is enough.
-    - libboost-headers
-    # CMakeLists: find_package(TBB REQUIRED) on Linux (std::execution::par with libstdc++)
-    - ${{"tbb-devel" if linux}}
+    # find_package(GBS CONFIG): gbs' package looks for Boost by its
+    # BoostConfig.cmake (libboost-devel; libboost-headers has the headers only)
+    # and for TBB on Linux and macOS (tbb-devel)
+    - libboost-devel
+    - ${{"tbb-devel" if unix}}
   run:
     - python
     - gbs >=${{gbs_min_version}}
