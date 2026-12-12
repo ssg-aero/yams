@@ -34,7 +34,7 @@ foreach(file_name ${SRC_LIST})
     target_link_libraries(${exe_name}
         doctest::doctest
         ${VTK_LIBRARIES}
-        gbs-render
+        GBS::render
         iges
         TBB::tbb
         Eigen3::Eigen

@@ -21,8 +21,8 @@
 # Differences from gbs:
 # - only the current macOS (arm64): no older macOS / Intel job
 # - no OCCT job: yams does not use OpenCascade
-# - CMake links gbs-render and iges by name from
-#   CMAKE_INSTALL_PREFIX/lib, so the install prefix MUST be the conda env
+# - CMake finds gbs by its CMake package (GBS::render), but links iges by name
+#   from CMAKE_INSTALL_PREFIX/lib, so the install prefix MUST be the conda env
 #   (CONDA_PREFIX/Library on Windows)
 # - the C++ tests are built with YAMS_TESTS_PLOT=OFF (no interactive VTK
 #   window, compiled out by the preprocessor); the Python tests only plot

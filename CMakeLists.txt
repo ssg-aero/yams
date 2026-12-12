@@ -40,8 +40,6 @@ file(TO_CMAKE_PATH ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR} lib_dir)
 file(TO_CMAKE_PATH ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR} bin_dir)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR})
-include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/gbs)
-include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/gbs/inc)
 link_directories(${lib_dir})
 link_directories(${bin_dir})
 
@@ -54,6 +52,10 @@ find_package (Eigen3 REQUIRED NO_MODULE)
 # libIGES
 # include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/iges/)
 find_package(libIGES REQUIRED)
+# gbs, by its CMake package: GBS::render (gbs-render, with VTK) for the
+# executable, the Python module and the tests, and its include directories with
+# it.
+find_package(GBS 0.7 CONFIG REQUIRED)
 #
 # xtensors
 #
@@ -124,7 +126,7 @@ target_link_libraries(
     # xtensor 
     # xtensor::optimize 
     # xtensor::use_xsimd
-    gbs-render
+    GBS::render
     iges
     TBB::tbb
     Eigen3::Eigen
