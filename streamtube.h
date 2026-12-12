@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <stdexcept>
@@ -188,6 +189,8 @@ namespace yams::api
         {
             auto &st = tube.stations[i];
             const auto d = tube.mean(st.m, 1);
+            // in ]-pi, pi], not unwrapped as compute_angles does: the blade-to-blade
+            // solver takes only its cosine and sine
             st.phi = std::atan2(d[1], d[0]);
             const auto n = std::hypot(d[0], d[1]);
             const std::array<double, 2> w{p_up[i][0] - p_low[i][0], p_up[i][1] - p_low[i][1]};
@@ -263,7 +266,10 @@ namespace yams::api
         /// may settle on a wrong flow, 1.1 to 2 agree): fewer stations, or more nodes
         /// across, raise it. 1.3 on Rotor 37 with 31 stations and 11 nodes.
         double spacing_ratio{};
-        std::vector<double> dr; ///< stream sheet thickness of each plane, radial (BladeToBladeCurvatureSolver::setDr)
+        /// stream sheet thickness of each plane, radial (BladeToBladeCurvatureSolver::setDr):
+        /// b / |cos(phi)|, infinite where the stream line is radial. The solver takes b
+        /// (setThickness), defined on any stream line.
+        std::vector<double> dr;
         double mass_flow{};     ///< through the tube, all the passages, kg/s
         double omega{};         ///< rad/s
         double Pt{}, Tt{};      ///< absolute, at the first plane
@@ -331,9 +337,10 @@ namespace yams::api
      * blends into the meridional angle by the plane before the last. Across the passage
      * the nodes are uniform in theta.
      *
-     * @throw std::invalid_argument on a wrong row, section or option, or where the
-     * stream line is nearly radial (|cos phi| < 0.2): the solver's sheet thickness is
-     * radial (dr = b / cos phi).
+     * The stream line may be axial, mixed or radial: the solver takes the tube's
+     * thickness normal to it (B2BCase::b).
+     *
+     * @throw std::invalid_argument on a wrong row, section or option
      */
     inline B2BCase make_b2b_case(const StreamTube &tube, size_t row, const BladeSection &section,
                                  const B2BOptions &opt = {})
@@ -512,11 +519,8 @@ namespace yams::api
                 c.points.push_back({m, th1 + (th2 - th1) * i / (opt.n_pitch - 1)});
 
             const auto st = tube.at(m);
-            const auto cphi = std::cos(st.phi);
-            if (std::abs(cphi) < 0.2)
-                throw std::invalid_argument("The stream line is nearly radial at m = " + std::to_string(m) +
-                                            ": the blade-to-blade solver takes a radial sheet thickness.");
-            c.dr.push_back(st.b / std::abs(cphi));
+            const auto cphi = std::abs(std::cos(st.phi));
+            c.dr.push_back(cphi > 0. ? st.b / cphi : std::numeric_limits<double>::infinity());
             c.b.push_back(st.b);
         }
         return c;
@@ -554,7 +558,7 @@ namespace yams::api
         solver.setFullBladePassageMassFlow(c.mass_flow);
         solver.setPtIn(c.Pt);
         solver.setTtIn(c.Tt);
-        solver.setDr(c.dr);
+        solver.setThickness(c.b);
         solver.setCurvature(c.curvature, c.curvature_blend);
         return solver;
     }

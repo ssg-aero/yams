@@ -1,4 +1,5 @@
 #pragma once
+#include <format>
 #include <eqcurvaturesolver.h>
 #include <meridionalsolvercase.h>
 #include <gridmetrics.h>
@@ -353,20 +354,35 @@ namespace yams
                 // apply deviation
                 auto iB = g(i, j).iB;
                 T dev{};
-                if(iB>=0)
+                const BladeInfo<T> *bld = iB >= 0 ? &solver_case.bld_info_lst[iB] : nullptr;
+                // the share of the row from its leading edge, along the stream line
+                const T w = (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
+                if(bld && bld->dev)
                 {
-                    auto bld_info = solver_case.bld_info_lst[iB];
-                    if(bld_info.dev)
-                    {
-                        dev = bld_info.dev(g(i, j).l / g(i, nj - 1).l);
-                        dev *= (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
-                    }
+                    dev = bld->dev(g(i, j).l / g(i, nj - 1).l);
+                    dev *= w;
                 }
                 if(g(i, j).omg>0.)
                 {
                     dev = -dev;
                 }
                 g(i, j).bet = g(i, j).k + dev; 
+                // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
+                // with the Vm2 of the previous iteration (exact at convergence), its
+                // deviation from k2 taken through the row as the deviation above (the
+                // loading inside the row changes, not the exit). Capped at 80 deg as
+                // the leading edge's angle: where Vm2 is so low that the cap holds
+                // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
+                if (bld && bld->slip)
+                {
+                    const auto &te = g(i2, j);
+                    if (te.Vm > 0.)
+                    {
+                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
+                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm));
+                        g(i, j).bet += w * (bet2 - te.k);
+                    }
+                }
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
             compute_gas_properties(solver_case,i); // needed for span grad
@@ -946,6 +962,16 @@ namespace yams
                 std::any_of(params.begin(), params.end(), [nj](const auto &p) { return p.size() != nj; }))
                 throw std::invalid_argument("yams: station_curves and station_params must give one curve and nj parameters per station");
         }
+        // A blade row's leading edge needs a station upstream: its rothalpy and its
+        // r Vu are taken from station i1 - 1 (eq_massflow_blade_direct)
+        for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
+        {
+            const auto &bld = solver_case.bld_info_lst[b];
+            if (!(bld.i1 >= 1 && bld.i1 < bld.i2 && size_t(bld.i2) < ni))
+                throw std::invalid_argument(std::format("yams: blade row {} spans stations {} to {}: its leading edge needs a station "
+                                                        "upstream (i1 >= 1), its trailing edge after it, within the {} stations",
+                                                        b, bld.i1, bld.i2, ni));
+        }
         size_t max_geom=solver_case.max_geom;
         auto eps = solver_case.eps;
         auto tol_rel_mf =solver_case.tol_rel_mf;
@@ -1117,6 +1143,14 @@ namespace yams
             solver_case.log.delta_pos_moy.push_back(delta_pos_moy);
             // update metrics
             compute_grid_metrics(g,g_metrics,f_m,f_l,gi.curvature,gi.curvature_blend);// TODO run in // 
+            // the flow still crosses every station, on the same side, the stream lines
+            // having moved
+            for (size_t i{}; i < ni; i++)
+                for (size_t j{}; j < nj; j++)
+                    if (!(g(i, j).cgp > 0. && g(i, j).cgp >= gi.min_crossing_cos))
+                        throw SolverDivergence(std::format("the flow crosses station {} at stream line {} at cos(phi + gamma) = {:.6f}, "
+                                                           "under {} (GridInfo::min_crossing_cos)",
+                                                           i, j, g(i, j).cgp, gi.min_crossing_cos));
             // update convergence criteria
             converged = delta_pos_moy < tol_pos;
             count_geom++;

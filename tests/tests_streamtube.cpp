@@ -1,5 +1,6 @@
 #include "yams_doctest.h"
 #include "rotor37_case.h"
+#include "centrifugal_case.h"
 #include <streamtube.h>
 
 #include <cmath>
@@ -335,4 +336,54 @@ TEST_CASE("streamtube.b2b_curvature")
     opt.curvature = yams::CurvatureMethod::Blended;
     opt.curvature_blend = 1.5;
     CHECK_THROWS_AS(yams::api::make_b2b_case(r.tube, 0, sec, opt), std::invalid_argument);
+}
+
+TEST_CASE("streamtube.b2b_centrifugal")
+{
+    // Turbo Blade Forge's centrifugal impeller at half its speed, its mid stream line
+    // from the axial inlet through the bend to the radial diffuser: the
+    // blade-to-blade solver on a stream line axial, mixed then radial (its slope
+    // phi = atan2(dr/dm, dz/dm), its sheet thickness normal to it).
+    auto pb = yams::tests::centrifugal_problem();
+    pb.rows[0].rpm = 40000.;
+    pb.inlet.vm_mean = 45.;
+    pb.options.n_stations = 31; // planes not closer than the nodes across
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t j = g.nCols() / 2;
+    const auto tube = yams::api::stream_tube(pb, res, j);
+    const auto i_mid = (res.rows[0].i_le + res.rows[0].i_te) / 2;
+    const double l = g(i_mid, j).l / g(i_mid, g.nCols() - 1).l;
+    const auto sec = section(pb, tube, l);
+
+    const auto c = yams::api::make_b2b_case(tube, 0, sec);
+    // radial downstream of the trailing edge: the radial sheet thickness b / |cos phi|
+    // is far above b there (the case was refused where |cos phi| < 0.2)
+    CHECK(c.dr.back() > 20. * c.b.back());
+    for (auto b : c.b)
+        CHECK(b > 0.);
+    auto solver = yams::api::make_b2b_solver(c);
+    solver.computeW();
+    REQUIRE(solver.converged());
+    CHECK(solver.fullBladePassageMassFlow() == doctest::Approx(tube.mass_flow));
+    const auto &dat = solver.data();
+    const auto &msh = solver.mesh();
+    const auto [ni, nj] = solver.dimensions();
+    CHECK(*std::ranges::max_element(dat.MW) < 1.);
+    // the slope from axial at the inlet to radial at the outlet
+    CHECK(std::abs(msh.PH[ni / 2]) < 2. * deg);
+    CHECK(msh.PH[ni / 2 + ni * (nj - 1)] == doctest::Approx(90. * deg).epsilon(0.01));
+    // B is 1 far upstream and dips inside the blade
+    const auto o = yams::api::b2b_output(c, solver);
+    CHECK(std::abs(o.B.front() - 1.) < 0.05);
+    CHECK(*std::ranges::min_element(o.B.begin() + c.j_le, o.B.begin() + c.j_te + 1) < 0.8);
+
+    // The Kutta condition closes, the outlet angle a little past the metal angle
+    // (offset -1.7 deg in 5 solutions with clang on arm64)
+    const auto k = yams::api::b2b_kutta(tube, 0, sec);
+    REQUIRE(k.converged);
+    CHECK(std::abs(k.output.kutta) <= 1e-3);
+    CHECK(k.outlet_offset < 0.);
+    CHECK(k.outlet_offset > -5. * deg);
 }

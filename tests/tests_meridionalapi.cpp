@@ -2,6 +2,7 @@
 #include <meridionalapi.h>
 #include "rotor37_case.h"
 #include "propeller_case.h"
+#include "centrifugal_case.h"
 
 #include <algorithm>
 #include <array>
@@ -291,6 +292,9 @@ TEST_CASE("meridionalapi.stations_inside_the_channel")
     auto pb = annulus_rotor();
     pb.hub = Curve2d{{{0., 0.5}, {0.5, 0.9}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
     pb.rows[0].le_trace = straight(0.9, 0.572, 0.1, 1.0);
+    // a test of the cut only: the trace and the stations next to it lie almost along
+    // the hub flow (cos(phi + gamma) down to 0.085), which the default threshold refuses
+    pb.options.min_crossing_cos = 0.05;
     pb.rows[0].z_te = 0.95;
     std::vector<yams::api::RowStations> rows;
     const auto sc = yams::api::make_case(pb, &rows);
@@ -303,6 +307,348 @@ TEST_CASE("meridionalapi.stations_inside_the_channel")
             REQUIRE(g(i, j).y > hub.r(g(i, j).x));
             REQUIRE(g(i, j).y <= 1.0);
         }
+}
+
+namespace
+{
+    // A vaneless radial diffuser, width b from r1 to r2, the flow going outwards:
+    // the hub at z = b, the shroud at z = 0 (on the left of the hub going downstream).
+    yams::api::Problem radial_diffuser(double b = 0.02, double r1 = 0.1, double r2 = 0.2)
+    {
+        yams::api::Problem pb;
+        pb.hub = straight(b, r1, b, r2);
+        pb.shroud = straight(0., r1, 0., r2);
+        pb.inlet.vm_mean = 50.;
+        pb.inlet.Vu = [](double) { return 100.; };
+        pb.options.n_stations = 31;
+        return pb;
+    }
+}
+
+TEST_CASE("meridionalapi.stations_by_feet")
+{
+    // The annulus with its inlet and outlet given by their feet at the walls' ends:
+    // the walls followed by their arc lengths, proportional to z on these straight
+    // walls, give the grid and the solution of the stations by z.
+    const auto pb_z = annulus_rotor();
+    auto pb_feet = pb_z;
+    pb_feet.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pb_feet.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    {
+        const auto a = yams::api::make_case(pb_z), b = yams::api::make_case(pb_feet);
+        const auto &ga = *a.gi->g, &gb = *b.gi->g;
+        REQUIRE(ga.nRows() == gb.nRows());
+        for (size_t i = 0; i < ga.nRows(); i++)
+            for (size_t j = 0; j < ga.nCols(); j++)
+            {
+                REQUIRE(gb(i, j).x == doctest::Approx(ga(i, j).x).epsilon(1e-12));
+                REQUIRE(gb(i, j).y == doctest::Approx(ga(i, j).y).epsilon(1e-12));
+            }
+        const auto ra = yams::api::solve(pb_z), rb = yams::api::solve(pb_feet);
+        REQUIRE(rb.status == yams::api::Status::Converged);
+        const auto &sa = *ra.solver_case.gi->g, &sb = *rb.solver_case.gi->g;
+        for (size_t k = 0; k < sa.size(); k++)
+        {
+            REQUIRE((sb.begin() + k)->Vm == doctest::Approx((sa.begin() + k)->Vm).epsilon(1e-6));
+            REQUIRE((sb.begin() + k)->Vu == doctest::Approx((sa.begin() + k)->Vu).epsilon(1e-6));
+        }
+    }
+
+    // A mixed channel (cones), the inlet and outlet leaning: their ends at the feet,
+    // the walls' points at those normalised parameters.
+    {
+        yams::api::Problem pb;
+        pb.hub = straight(0., 0.5, 1., 0.8);
+        pb.shroud = straight(0., 1.0, 1., 1.1);
+        pb.inlet_station = yams::api::Station{.hub = 0.1, .shroud = 0.2};
+        pb.outlet_station = yams::api::Station{.hub = 0.9, .shroud = 0.7};
+        pb.options.n_stations = 21;
+        const auto sc = yams::api::make_case(pb);
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(g(0, 0).x == doctest::Approx(0.1));
+        REQUIRE(g(0, 0).y == doctest::Approx(0.53));
+        REQUIRE(g(0, nj - 1).x == doctest::Approx(0.2));
+        REQUIRE(g(0, nj - 1).y == doctest::Approx(1.02));
+        REQUIRE(g(ni - 1, 0).x == doctest::Approx(0.9));
+        REQUIRE(g(ni - 1, nj - 1).x == doctest::Approx(0.7));
+        // the stations in between: their feet evenly spread along each wall
+        for (size_t i = 1; i < ni; i++)
+        {
+            REQUIRE(g(i, 0).x - g(i - 1, 0).x == doctest::Approx(0.8 / (ni - 1)));
+            REQUIRE(g(i, nj - 1).x - g(i - 1, nj - 1).x == doctest::Approx(0.5 / (ni - 1)));
+        }
+        REQUIRE(yams::api::solve(pb).status == yams::api::Status::Converged);
+    }
+
+    // A station given by its shape: the part of the curve between the walls.
+    {
+        auto pb = pb_feet;
+        pb.outlet_station = yams::api::Station{.shape = straight(0.9, 0.4, 0.95, 1.2)};
+        const auto sc = yams::api::make_case(pb);
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(g(ni - 1, 0).x == doctest::Approx(0.9 + 0.05 * 0.1 / 0.8));
+        REQUIRE(g(ni - 1, 0).y == doctest::Approx(0.5));
+        REQUIRE(g(ni - 1, nj - 1).x == doctest::Approx(0.9 + 0.05 * 0.6 / 0.8));
+        REQUIRE(g(ni - 1, nj - 1).y == doctest::Approx(1.0));
+    }
+}
+
+TEST_CASE("meridionalapi.stations_by_feet_refused")
+{
+    auto pb = annulus_rotor();
+    pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    REQUIRE_NOTHROW(yams::api::make_case(pb));
+
+    // a foot outside [0, 1]
+    auto bad = pb;
+    bad.outlet_station = yams::api::Station{.hub = 1.2, .shroud = 1.};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the outlet upstream of the row's trailing edge (z = 0.6)
+    bad = pb;
+    bad.outlet_station = yams::api::Station{.hub = 0.5, .shroud = 0.5};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the inlet's feet crossing the row's leading edge on one wall
+    bad = pb;
+    bad.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.5};
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the hub going the other way
+    bad = pb;
+    bad.hub = straight(1., 0.5, 0., 0.5);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // the shroud on the right of the hub (the walls swapped)
+    bad = pb;
+    std::swap(bad.hub, bad.shroud);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // a radial channel whose shroud is at larger z: on the right of the hub, the
+    // flow going outwards
+    bad = pb;
+    bad.rows.clear();
+    bad.hub = straight(0., 0.1, 0., 0.2);
+    bad.shroud = straight(0.02, 0.1, 0.02, 0.2);
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+}
+
+TEST_CASE("meridionalapi.constant_z_edge_along_the_arc_length")
+{
+    // Walls followed by their arc lengths: a row edge without a trace is the
+    // station of constant z, which each wall must reach once.
+    yams::api::Problem pb;
+    pb.hub = Curve2d{{{0., 0.5}, {0.5, 0.7}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
+    pb.shroud = straight(0., 1.0, 1., 1.0);
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    pb.rows.push_back({.name = "R1", .z_le = 0.3, .z_te = 0.45, .rpm = 500., .blade_count = 20,
+                       .metal_angle = [](double m, double) { return -0.8 + 0.4 * m; }});
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    for (size_t j = 0; j < g.nCols(); j++)
+    {
+        REQUIRE(g(rows[0].i_le, j).x == doctest::Approx(0.3).epsilon(1e-12));
+        REQUIRE(g(rows[0].i_te, j).x == doctest::Approx(0.45).epsilon(1e-12));
+    }
+    // a z the shroud comes back to: refused (walls bent back past the radial)
+    auto bad = pb;
+    bad.hub = Curve2d{{{0., 0.5}, {1., 0.5}, {0.8, 1.5}}, {0., 0., 0.5, 1., 1.}, 1};
+    bad.shroud = Curve2d{{{0., 0.7}, {0.8, 0.7}, {0.6, 1.5}}, {0., 0., 0.5, 1., 1.}, 1};
+    bad.rows[0].z_le = 0.75;
+    bad.rows[0].z_te = 0.78;
+    REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    // ... but not where both walls reach it once
+    bad.rows[0].z_le = 0.3;
+    bad.rows[0].z_te = 0.5;
+    REQUIRE_NOTHROW(yams::api::make_case(bad));
+}
+
+TEST_CASE("meridionalapi.radial_diffuser")
+{
+    // A vaneless radial diffuser: the stations are the segments between the walls'
+    // points of equal radius (axial), the flow crosses them radially. With no
+    // curvature, the radial equilibrium along the axial stations is uniform; the mass
+    // flow and the angular momentum are conserved: rho Vm r and r Vu constant.
+    auto pb = radial_diffuser();
+    for (bool compressible : {false, true})
+    {
+        CAPTURE(compressible);
+        pb.options.compressible = compressible;
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        REQUIRE(ni == 31);
+        const auto &in = g(0, nj / 2);
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                const auto &p = g(i, j);
+                // axial stations at radii evenly spread, from the hub (z = b) to the shroud
+                REQUIRE(p.y == doctest::Approx(0.1 + 0.1 * i / (ni - 1)));
+                // the stream lines evenly spread (to the solver's tolerance on positions)
+                REQUIRE(std::abs(p.x - 0.02 * (1. - double(j) / (nj - 1))) < 1e-4 * 0.02);
+                REQUIRE(p.rho * p.Vm * p.y == doctest::Approx(in.rho * in.Vm * in.y).epsilon(1e-3));
+                REQUIRE(p.Vu * p.y == doctest::Approx(10.).epsilon(1e-9));
+                REQUIRE(p.Tt == doctest::Approx(in.Tt).epsilon(1e-9));
+                REQUIRE(p.Pt == doctest::Approx(in.Pt).epsilon(1e-6));
+            }
+        if (!compressible)
+            for (size_t i = 0; i < ni; i++)
+                REQUIRE(g(i, nj / 2).Vm == doctest::Approx(50. * 0.1 / g(i, nj / 2).y).epsilon(1e-9));
+    }
+}
+
+TEST_CASE("meridionalapi.centrifugal_stations")
+{
+    // Turbo Blade Forge's centrifugal impeller and its vaneless diffuser: the walls
+    // turn from axial to radial, z constant along the radial part. The trailing edge
+    // trace is axial, at R2, z decreasing from the hub to the shroud; the inlet and the
+    // outlet are between the walls' ends.
+    using yams::tests::centrifugal_r2;
+    using yams::tests::centrifugal_r3;
+    const auto pb = yams::tests::centrifugal_problem();
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    const auto [i_le, i_te] = rows[0];
+    for (size_t j = 0; j < nj; j++)
+    {
+        const double t = double(j) / (nj - 1);
+        REQUIRE(g(0, j).x == doctest::Approx(-0.0165));
+        REQUIRE(g(i_le, j).x == doctest::Approx(0.).scale(1.));
+        REQUIRE(g(i_le, j).y == doctest::Approx(0.012 + t * 0.021));
+        REQUIRE(g(i_te, j).y == doctest::Approx(centrifugal_r2));
+        REQUIRE(g(i_te, j).x == doctest::Approx(0.035 - t * 0.005));
+        REQUIRE(g(ni - 1, j).y == doctest::Approx(centrifugal_r3));
+        // in the diffuser, axial stations at radii going up
+        for (size_t i = i_te + 1; i < ni; i++)
+        {
+            REQUIRE(g(i, j).x == doctest::Approx(0.035 - t * 0.005));
+            REQUIRE(g(i, j).y > g(i - 1, j).y);
+        }
+    }
+    // the stations between the blade's edges leave the hub and the shroud evenly
+    // spread along them: each one's feet further along both walls
+    for (size_t i = 1; i < ni; i++)
+    {
+        const auto step = [&](size_t j) { return std::hypot(g(i, j).x - g(i - 1, j).x, g(i, j).y - g(i - 1, j).y); };
+        REQUIRE(step(0) > 0.);
+        REQUIRE(step(nj - 1) > 0.);
+    }
+
+    // The trace given from the shroud to the hub, or leaning and going beyond the
+    // walls: the station's part between them.
+    {
+        auto pb2 = pb;
+        pb2.rows[0].te_trace = yams::api::Curve2d{{{0.030, centrifugal_r2}, {0.035, centrifugal_r2}}, {0., 0., 1., 1.}, 1};
+        const auto sc2 = yams::api::make_case(pb2);
+        const auto &g2 = *sc2.gi->g;
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                REQUIRE(g2(i, j).x == doctest::Approx(g(i, j).x));
+                REQUIRE(g2(i, j).y == doctest::Approx(g(i, j).y));
+            }
+        pb2.rows[0].te_trace = yams::api::Curve2d{{{0.036, 0.049}, {0.029, 0.052}}, {0., 0., 1., 1.}, 1};
+        std::vector<yams::api::RowStations> rows2;
+        const auto sc3 = yams::api::make_case(pb2, &rows2);
+        const auto &g3 = *sc3.gi->g;
+        const size_t i3 = rows2[0].i_te;
+        // on the trace: r = 0.049 + 3 / 7 (0.036 - z)
+        for (size_t j = 0; j < nj; j++)
+            REQUIRE(g3(i3, j).y == doctest::Approx(0.049 + 3. / 7. * (0.036 - g3(i3, j).x)));
+        REQUIRE(g3(i3, 0).x == doctest::Approx(0.035));
+        REQUIRE(g3(i3, nj - 1).x == doctest::Approx(0.030));
+    }
+
+    // The trailing edge at the outlet's z, without its trace: the hub is at that z
+    // all along its radial part, a station of constant z is not one there.
+    {
+        auto bad = pb;
+        bad.rows[0].te_trace.reset();
+        bad.rows[0].z_te = 0.035;
+        REQUIRE_THROWS_AS(yams::api::make_case(bad), std::invalid_argument);
+    }
+}
+
+TEST_CASE("meridionalapi.centrifugal")
+{
+    // The centrifugal impeller and its vaneless diffuser solved: the radial
+    // equilibrium along stations axial in the radial part (gamma = -90 deg), slanted
+    // in the bend.
+    using yams::tests::centrifugal_r2;
+    constexpr double deg = std::numbers::pi / 180.;
+
+    // The flow conserved along each stream line where no blade works on it: total
+    // temperature, pressure, angular momentum (between stations i1 and i2)
+    auto conserved = [](const yams::MeridionalGrid<double> &g, size_t i1, size_t i2)
+    {
+        for (size_t i = i1 + 1; i <= i2; i++)
+            for (size_t j = 0; j < g.nCols(); j++)
+            {
+                REQUIRE(g(i, j).Tt == doctest::Approx(g(i1, j).Tt).epsilon(1e-9));
+                REQUIRE(g(i, j).Pt == doctest::Approx(g(i1, j).Pt).epsilon(1e-6));
+                REQUIRE(g(i, j).y * g(i, j).Vu == doctest::Approx(g(i1, j).y * g(i1, j).Vu).epsilon(1e-6));
+            }
+    };
+
+    // The channel without the blades: the bend from axial to radial turns the flow
+    // about the shroud (its centre of curvature on the shroud's side), faster along
+    // the shroud than along the hub; in the radial diffuser, with no curvature, the
+    // same along both.
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows.clear();
+        pb.inlet.Vu = [](double) { return 20.; };
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        conserved(g, 0, ni - 1);
+        for (size_t i = 0; i < ni; i++)
+        {
+            CAPTURE(i);
+            // in the bend: the stations whose foot on the hub is at r = 0.015 to 0.035
+            if (g(i, 0).y > 0.015 && g(i, 0).y < 0.035)
+                REQUIRE(g(i, nj - 1).Vm > 1.4 * g(i, 0).Vm);
+            // in the diffuser, from 0.055
+            if (g(i, 0).y > 0.055)
+                REQUIRE(g(i, nj - 1).Vm == doctest::Approx(g(i, 0).Vm).epsilon(0.01));
+        }
+    }
+
+    // The impeller: at its design speed, incompressible; at half its speed,
+    // compressible. The flow leaves the blades at their metal angle with the work of
+    // Euler (rothalpy conserved), conserved through the diffuser.
+    for (auto [rpm, vm, compressible] : {std::tuple{80000., 85., false}, std::tuple{40000., 45., true}})
+    {
+        CAPTURE(rpm);
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = rpm;
+        pb.inlet.vm_mean = vm;
+        pb.options.compressible = compressible;
+        const auto res = yams::api::solve(pb);
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        const double omega = rpm * std::numbers::pi / 30.;
+        for (size_t j = 0; j < nj; j++)
+        {
+            const auto &in = g(i_le - 1, j), &out = g(i_te, j);
+            REQUIRE(out.y == doctest::Approx(centrifugal_r2));
+            REQUIRE(out.bet == doctest::Approx(-30. * deg).epsilon(1e-6));
+            REQUIRE(out.I == doctest::Approx(in.I).epsilon(1e-12));
+            // Euler's work: H2 - H1 = omega (r2 Vu2 - r1 Vu1), backswept: Vu2 < U2
+            REQUIRE(out.H - in.H == doctest::Approx(omega * (out.y * out.Vu - in.y * in.Vu)).epsilon(1e-9));
+            REQUIRE(out.Vu > 0.);
+            REQUIRE(out.Vu < omega * out.y);
+        }
+        conserved(g, i_te, ni - 1);
+    }
 }
 
 TEST_CASE("meridionalapi.station_spacing")
@@ -898,4 +1244,692 @@ TEST_CASE("meridionalapi.inlet_swirl")
         CHECK(g(0, j).Tt == doctest::Approx(288.15));
         CHECK(g(0, j).Pt == doctest::Approx(101325.));
     }
+}
+
+TEST_CASE("meridionalapi.crossing_cos")
+{
+    // A leading edge trace lying along the flow of a long annulus: the flow crosses it
+    // at cos(phi + gamma) = 0.5 / hypot(1.8, 0.5) = 0.27, under the default 0.3.
+    auto pb = annulus_rotor();
+    pb.hub = straight(0., 0.5, 3., 0.5);
+    pb.shroud = straight(0., 1.0, 3., 1.0);
+    pb.rows[0].le_trace = straight(0.5, 0.5, 2.3, 1.0);
+    pb.rows[0].z_te = 2.6;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an edge along the flow accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("min_crossing_cos") != std::string::npos);
+    }
+    // accepted with a lower threshold
+    pb.options.min_crossing_cos = 0.2;
+    REQUIRE_NOTHROW(yams::api::make_case(pb));
+    // a threshold outside ]0, 1[
+    pb.options.min_crossing_cos = 0.;
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    pb.options.min_crossing_cos = 1.;
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+
+    // the centrifugal impeller's bend passes, well above the threshold
+    const auto sc = yams::api::make_case(yams::tests::centrifugal_problem());
+    double c_min = 1.;
+    for (const auto &p : *sc.gi->g)
+        c_min = std::min(c_min, p.cgp);
+    CHECK(c_min > 0.5);
+}
+
+TEST_CASE("meridionalapi.default_inlet_leaving_the_channel")
+{
+    // The default inlet station is the segment between the walls' starts. The hub
+    // rises steeply from its start, above that segment: refused, with the advice to
+    // give the inlet by its feet.
+    yams::api::Problem pb;
+    pb.hub = Curve2d{{{0., 0.5}, {0.2, 1.2}, {1., 0.5}}, {0., 0., 0., 1., 1., 1.}, 2};
+    pb.shroud = straight(0.5, 1.0, 1.5, 1.0);
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    pb.inlet.vm_mean = 30.;
+    // (z increases along both walls: by the arc lengths on request)
+    pb.options.station_spacing = yams::api::StationSpacing::ArcLength;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a default inlet outside the channel accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("default inlet station") != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.return_channel_curvature")
+{
+    // A U-bend on concentric arcs (centre (0, 1)): out radially, back along -z, then
+    // in radially. phi goes from 90 to 270 deg, through 180 where atan2 jumps: it stays
+    // continuous along the stream lines and the curvature is 1 / R on the walls.
+    constexpr double pi = std::numbers::pi;
+    auto arc = [pi](double R)
+    {
+        const size_t n = 61;
+        std::vector<std::array<double, 2>> pts(n);
+        std::vector<double> u(n);
+        for (size_t k = 0; k < n; k++)
+        {
+            u[k] = double(k) / (n - 1);
+            const double th = pi * u[k];
+            pts[k] = {R * std::cos(th), 1. + R * std::sin(th)};
+        }
+        return gbs::interpolate(pts, u, 3);
+    };
+    yams::api::Problem pb;
+    pb.hub = arc(0.4);    // the outer arc: the shroud is on the left going downstream
+    pb.shroud = arc(0.2);
+    pb.inlet.vm_mean = 30.;
+    pb.options.n_stations = 61;
+    const auto sc = yams::api::make_case(pb);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    for (size_t j = 0; j < nj; j++)
+    {
+        CHECK(g(0, j).phi == doctest::Approx(pi / 2).epsilon(1e-2));
+        CHECK(g(ni - 1, j).phi == doctest::Approx(3 * pi / 2).epsilon(1e-2));
+        for (size_t i = 1; i < ni; i++)
+            REQUIRE(g(i, j).phi > g(i - 1, j).phi);
+    }
+    for (size_t i = 2; i + 2 < ni; i++)
+    {
+        CAPTURE(i);
+        CHECK(g(i, 0).cur == doctest::Approx(1. / 0.4).epsilon(2e-2));
+        CHECK(g(i, nj - 1).cur == doctest::Approx(1. / 0.2).epsilon(2e-2));
+        for (size_t j = 0; j < nj; j++)
+            REQUIRE(std::abs(g(i, j).cgp - 1.) < 1e-3);
+    }
+    // the inlet and the outlet are on one line (r = 1) without overlapping: they do
+    // not cross
+    using yams::api::detail::segments_cross;
+    CHECK_FALSE(segments_cross({0.4, 1.}, {0.2, 1.}, {-0.4, 1.}, {-0.2, 1.}));
+    CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.3, 1.}, {-0.2, 1.}));
+    CHECK(segments_cross({0.4, 1.}, {0.2, 1.}, {0.2, 1.}, {-0.2, 1.}));
+}
+
+TEST_CASE("meridionalapi.slip")
+{
+    // The centrifugal impeller at its design speed with slip at the trailing edge:
+    // Vu2 = sigma U2 + Vm2 tan(kappa2), a given factor or Wiesner's (Z = 12, then
+    // 12 + 12 splitters), and less work than without slip.
+    using yams::tests::centrifugal_r2;
+    auto solve = [](std::optional<yams::api::Slip> slip, size_t splitters)
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].slip = slip;
+        pb.rows[0].splitter_count = splitters;
+        auto res = yams::api::solve(pb);
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        REQUIRE(res.mass_flow_error < 1e-3);
+        return res;
+    };
+    const double omega = 80000. * std::numbers::pi / 30.;
+    // the work on each stream line, from the leading to the trailing edge
+    auto work = [](const yams::api::Result &res)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const auto [i_le, i_te] = res.rows[0];
+        std::vector<double> w;
+        for (size_t j = 0; j < g.nCols(); j++)
+            w.push_back(g(i_te, j).H - g(i_le - 1, j).H);
+        return w;
+    };
+    // sigma on each stream line from the solution: (Vu2 - Vm2 tan(kappa2)) / U2
+    auto sigma = [omega](const yams::api::Result &res)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const auto i_te = res.rows[0].i_te;
+        std::vector<double> s;
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            const auto &p = g(i_te, j);
+            s.push_back((p.Vu - p.Vm * std::tan(p.k)) / (omega * p.y));
+        }
+        return s;
+    };
+
+    const auto none = solve(std::nullopt, 0);
+    for (double s : sigma(none))
+        CHECK(s == doctest::Approx(1.).epsilon(1e-9));
+
+    // a given factor, varying along the span
+    const auto given = solve(yams::api::Slip{[](double l) { return 0.85 + 0.05 * l; }}, 0);
+    {
+        const auto &g = *given.solver_case.gi->g;
+        const auto s = sigma(given);
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            const double l = g(given.rows[0].i_te, j).l / g(given.rows[0].i_te, g.nCols() - 1).l;
+            CHECK(s[j] == doctest::Approx(0.85 + 0.05 * l).epsilon(1e-4));
+        }
+    }
+
+    // Wiesner's, one radius ratio for the impeller: the root mean squares of the
+    // edges' radii at the walls
+    const auto wiesner = solve(yams::api::Slip{}, 0);
+    const auto wiesner_split = solve(yams::api::Slip{}, 12);
+    const auto w0 = work(none), w1 = work(wiesner), w2 = work(wiesner_split);
+    const auto s1 = sigma(wiesner), s2 = sigma(wiesner_split);
+    for (const auto *res : {&none, &given, &wiesner, &wiesner_split})
+    {
+        const auto &g = *res->solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res->rows[0];
+        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        const double r1 = rms(i_le), r2 = rms(i_te);
+        REQUIRE(r2 == doctest::Approx(centrifugal_r2));
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            const auto &in = g(i_le - 1, j), &out = g(i_te, j);
+            REQUIRE(out.y == doctest::Approx(centrifugal_r2));
+            // Euler's work on each stream line (rothalpy conserved)
+            CHECK(out.H - in.H == doctest::Approx(omega * (out.y * out.Vu - in.y * in.Vu)).epsilon(1e-9));
+            CHECK(out.I == doctest::Approx(in.I).epsilon(1e-12));
+            if (res == &wiesner)
+                CHECK(s1[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 12., r1, r2)).epsilon(1e-4));
+            if (res == &wiesner_split)
+                CHECK(s2[j] == doctest::Approx(yams::api::wiesner_slip(std::abs(out.k), 24., r1, r2)).epsilon(1e-4));
+        }
+    }
+    for (size_t j = 0; j < s1.size(); j++)
+    {
+        CAPTURE(j);
+        // about 0.85 for 12 blades backswept at 30 deg
+        CHECK(s1[j] > 0.8);
+        CHECK(s1[j] < 0.9);
+        // more blades, less slip: work(Z = 12) < work(Z = 24) < work(no slip)
+        CHECK(s2[j] > s1[j]);
+        CHECK(w1[j] < w2[j]);
+        CHECK(w2[j] < w0[j]);
+    }
+}
+
+TEST_CASE("meridionalapi.slip_compressible_design_point")
+{
+    // At the design point, compressible, the impeller without slip ends with points
+    // at the Vm floor in the bend, at the hub (FlowReversal). With Wiesner's slip it
+    // works less and converges, Vu2 = sigma U2 + Vm2 tan(kappa2) at the trailing edge.
+    auto pb = yams::tests::centrifugal_problem();
+    pb.rows[0].rpm = 80000.;
+    pb.inlet.vm_mean = 85.;
+    pb.options.compressible = true;
+    REQUIRE(yams::api::solve(pb).status == yams::api::Status::FlowReversal);
+    pb.rows[0].slip = yams::api::Slip{};
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = res.rows[0];
+    auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+    const double omega = 80000. * std::numbers::pi / 30.;
+    for (size_t j = 0; j < nj; j++)
+    {
+        const auto &p = g(i_te, j);
+        const double sigma = yams::api::wiesner_slip(std::abs(p.k), 12., rms(i_le), rms(i_te));
+        CHECK(p.Vu == doctest::Approx(sigma * omega * p.y + p.Vm * std::tan(p.k)).epsilon(1e-4));
+    }
+}
+
+TEST_CASE("meridionalapi.slip_domain")
+{
+    // Wiesner's model is for centrifugal impellers (r2 > r1): refused on an axial
+    // rotor, whose slip factor must be given; sigma stays in [0, 1].
+    auto pb = annulus_rotor();
+    pb.rows[0].slip = yams::api::Slip{};
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Wiesner's slip accepted on an axial rotor");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("not centrifugal") != std::string::npos);
+    }
+    pb.rows[0].slip = yams::api::Slip{[](double) { return 0.95; }};
+    REQUIRE(yams::api::solve(pb).status == yams::api::Status::Converged);
+    // a given factor outside [0, 1]
+    pb.rows[0].slip = yams::api::Slip{[](double l) { return 0.9 + 0.2 * l; }};
+    REQUIRE_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+
+    using yams::api::wiesner_slip;
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 12., 0.05, 0.05), std::invalid_argument); // axial
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 12., 0.06, 0.05), std::invalid_argument); // centripetal
+    REQUIRE_THROWS_AS(wiesner_slip(0.5, 0., 0.02, 0.05), std::invalid_argument);
+    constexpr double pi = std::numbers::pi;
+    for (double kappa : {0., 0.5, 1., 1.4, pi / 2, 1.6})
+        for (double z : {1., 3., 12., 40.})
+            for (double ratio : {0.1, 0.5, 0.8, 0.95, 0.999})
+            {
+                const double s = wiesner_slip(kappa, z, ratio * 0.05, 0.05);
+                CHECK(s >= 0.);
+                CHECK(s <= 1.);
+            }
+    // radial blades (kappa2 = 0), 12 of them, no correction at r1 / r2 = 0.4
+    CHECK(wiesner_slip(0., 12., 0.02, 0.05) == doctest::Approx(1. - 1. / std::pow(12., 0.7)));
+}
+
+TEST_CASE("meridionalapi.radial_diffuser_oblique_stations")
+{
+    // The radial diffuser with its inlet and outlet given by feet shifted by 10 % and
+    // 20 % of the walls' length: stations inclined at 26.6 and 45 deg. The exact flow
+    // is a source flow, rho Vm r constant, stream lines at constant z. The solver
+    // does not integrate the radial equilibrium's terms in the meridional gradient
+    // of Vm along oblique stations (doc/design/radial-channel.md, 1): Vm stays
+    // nearly even along them. This test bounds today's error, and warns when it
+    // shrinks: update it then.
+    for (auto [shift, c_min, err_min, err_max] : {std::tuple{0., 1., 0., 1e-3}, std::tuple{0.1, 0.894, 0.04, 0.055},
+                                                  std::tuple{0.2, 0.707, 0.08, 0.10}})
+    {
+        CAPTURE(shift);
+        auto pb = radial_diffuser();
+        pb.inlet.Vu = [](double) { return 0.; };
+        pb.inlet_station = yams::api::Station{.hub = shift, .shroud = 0.};
+        pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1. - shift};
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        double mean = 0., c = 1.;
+        for (const auto &p : g)
+        {
+            mean += p.rho * p.Vm * p.y / double(g.nRows() * g.nCols());
+            c = std::min(c, p.cgp);
+        }
+        double err = 0.;
+        for (const auto &p : g)
+            err = std::max(err, std::abs(p.rho * p.Vm * p.y / mean - 1.));
+        CHECK(c == doctest::Approx(c_min).epsilon(1e-3));
+        CHECK(err >= err_min);
+        CHECK(err < err_max);
+        // warned under cos(phi + gamma) = 0.9
+        CHECK(res.warnings.size() == (shift > 0. ? 1u : 0u));
+        if (shift > 0.)
+            CHECK(res.warnings[0].find("cos(phi + gamma)") != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.c_of_z_flat_wall")
+{
+    // A wall at exactly one z (a radial wall of degree 1): it reaches that z all
+    // along, refused; a wall reaching z once, at a sample or between two
+    using yams::api::detail::Wall;
+    using yams::api::detail::WallCoord;
+    const auto flat = straight(0.02, 0.1, 0.02, 0.2);
+    const Wall w{flat, "hub", WallCoord::ArcLength};
+    CHECK_THROWS_AS(w.c_of_z(0.02), std::invalid_argument);
+    CHECK_THROWS_AS(w.c_of_z(0.03), std::invalid_argument);
+    const auto slope = straight(0., 0.1, 1., 0.2);
+    const Wall s{slope, "hub", WallCoord::ArcLength};
+    CHECK(s.c_of_z(0.) == doctest::Approx(0.).scale(1.));
+    CHECK(s.c_of_z(1.) == doctest::Approx(s.length()));
+    CHECK(s.c_of_z(0.3) == doctest::Approx(0.3 * s.length()));
+    // a bend that comes back to z = 1 at its end, having stayed there: refused
+    const Curve2d bent{{{0., 0.5}, {1., 0.5}, {1., 0.8}}, {0., 0., 0.5, 1., 1.}, 1};
+    const Wall b{bent, "hub", WallCoord::ArcLength};
+    CHECK_THROWS_AS(b.c_of_z(1.), std::invalid_argument);
+    CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
+}
+
+TEST_CASE("meridionalapi.wiesner_by_hand")
+{
+    // Radial blades (kappa2 = 0), Z = 12, r1 / r2 = 0.8, over eps = exp(-8.16 / 12):
+    // sigma_W = 1 - 1 / 12^0.7 = 0.824380, eps = 0.506617,
+    // x = (0.8 - eps) / (1 - eps) = 0.594635, sigma = sigma_W (1 - x^3) = 0.651048
+    CHECK(yams::api::wiesner_slip(0., 12., 0.04, 0.05) == doctest::Approx(0.6510479).epsilon(1e-6));
+    // under eps, no correction
+    CHECK(yams::api::wiesner_slip(0., 12., 0.025, 0.05) == doctest::Approx(0.8243802).epsilon(1e-6));
+}
+
+TEST_CASE("meridionalapi.wiesner_warning")
+{
+    // A rotor in a channel that rises a little: r1 / r2 = 0.98, Wiesner's slip
+    // outside the impellers it was fitted on, warned
+    auto pb = annulus_rotor();
+    pb.hub = straight(0., 0.5, 1., 0.6);
+    pb.shroud = straight(0., 1.0, 1., 1.1);
+    pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pb.rows[0].slip = yams::api::Slip{};
+    pb.options.max_geom = 5;
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.warnings.size() == 1);
+    CHECK(res.warnings[0].find("Wiesner") != std::string::npos);
+    // a given factor: no warning
+    pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
+    CHECK(yams::api::solve(pb).warnings.empty());
+}
+
+TEST_CASE("meridionalapi.centrifugal_refinement")
+{
+    // The centrifugal channel without blades, 31, 61 and 121 stations, the same
+    // inlet and outlet stations. At the inlet, which sees the bend's curvature
+    // downstream, the flow converges with the grid at first order (0.29 % between
+    // 31 and 61 stations, 0.14 % between 61 and 121). At the outlet, in the radial
+    // diffuser without curvature, it is the same on every grid (3e-5 apart, the
+    // noise of the mass flow's integration).
+    std::vector<yams::api::Result> res;
+    for (size_t n : {31u, 61u, 121u})
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows.clear();
+        pb.inlet.Vu = [](double) { return 20.; };
+        pb.options.n_stations = n;
+        pb.options.tol_rel_pos = 1e-8; // the differences between grids above the solver's
+        pb.options.max_geom = 20000;
+        res.push_back(yams::api::solve(pb));
+        CAPTURE(n);
+        REQUIRE(res.back().status == yams::api::Status::Converged);
+    }
+    // the largest relative difference of Vm and of the stream lines' z at a station
+    auto diff = [](const yams::api::Result &a, const yams::api::Result &b, bool outlet)
+    {
+        const auto &ga = *a.solver_case.gi->g, &gb = *b.solver_case.gi->g;
+        const size_t ia = outlet ? ga.nRows() - 1 : 0, ib = outlet ? gb.nRows() - 1 : 0, nj = ga.nCols();
+        const double span = std::hypot(ga(ia, 0).x - ga(ia, nj - 1).x, ga(ia, 0).y - ga(ia, nj - 1).y);
+        double d = 0.;
+        for (size_t j = 0; j < nj; j++)
+        {
+            d = std::max(d, std::abs(ga(ia, j).Vm / gb(ib, j).Vm - 1.));
+            d = std::max(d, std::hypot(ga(ia, j).x - gb(ib, j).x, ga(ia, j).y - gb(ib, j).y) / span);
+        }
+        return d;
+    };
+    const double d1 = diff(res[0], res[1], false), d2 = diff(res[1], res[2], false);
+    CHECK(d1 < 5e-3);
+    CHECK(d2 < 0.6 * d1);
+    CHECK(diff(res[0], res[1], true) < 1e-4);
+    CHECK(diff(res[1], res[2], true) < 1e-4);
+}
+
+TEST_CASE("meridionalapi.trailing_edge_on_the_outlet")
+{
+    // Turbo Blade Forge's centrifugal template as it is, its casings ending at R2 on
+    // the trailing edge: the edge's station is the outlet, the last of the grid.
+    auto pb = yams::tests::centrifugal_problem(false);
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    const auto &g = *sc.gi->g;
+    const size_t ni = g.nRows(), nj = g.nCols();
+    CHECK(ni == pb.options.n_stations);
+    CHECK(rows[0].i_te == ni - 1);
+    for (size_t j = 0; j < nj; j++)
+        CHECK(g(ni - 1, j).y == doctest::Approx(yams::tests::centrifugal_r2));
+    CHECK(g(ni - 1, 0).x == doctest::Approx(0.035));
+    CHECK(g(ni - 1, nj - 1).x == doctest::Approx(0.030));
+
+    // With Wiesner's slip it converges; the flow leaves the impeller as with the
+    // casings prolonged (Vu within 1 % at mid span: 299.1 against 300.6 m/s)
+    pb.rows[0].slip = yams::api::Slip{};
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.mass_flow_error < 1e-3);
+    auto pp = yams::tests::centrifugal_problem();
+    pp.rows[0].slip = yams::api::Slip{};
+    const auto prolonged = yams::api::solve(pp);
+    REQUIRE(prolonged.status == yams::api::Status::Converged);
+    const auto &gp = *prolonged.solver_case.gi->g;
+    const auto &gr = *res.solver_case.gi->g;
+    CHECK(gr(ni - 1, nj / 2).Vu == doctest::Approx(gp(prolonged.rows[0].i_te, nj / 2).Vu).epsilon(0.01));
+
+    // An outlet given elsewhere: refused, the edge and the remedy named
+    pb.outlet_station = yams::api::Station{.hub = 0.9, .shroud = 0.9};
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an outlet given before the trailing edge on the end of the channel was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("trailing edge of blade row Impeller") != std::string::npos);
+        CHECK(m.find("outlet station") != std::string::npos);
+    }
+    // the same feet as the edge's: one station
+    pb.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    CHECK(yams::api::make_case(pb).gi->g->nRows() == ni);
+}
+
+TEST_CASE("meridionalapi.trailing_edge_near_the_outlet")
+{
+    // The template's trailing edge trace moved by 2e-7 m (4e-5 of the outlet's
+    // length, a trace from a numerical intersection): on the end of the channel
+    // still (within 1e-4 of the outlet's length)
+    const double r2 = yams::tests::centrifugal_r2;
+    auto moved = [r2](double d)
+    {
+        auto pb = yams::tests::centrifugal_problem(false);
+        pb.rows[0].te_trace = Curve2d{{{0.035, r2 - d}, {0.030, r2 - d}}, {0., 0., 1., 1.}, 1};
+        return pb;
+    };
+    for (double d : {2e-7, -2e-7})
+    {
+        CAPTURE(d);
+        std::vector<yams::api::RowStations> rows;
+        const auto sc = yams::api::make_case(moved(d), &rows);
+        CHECK(rows[0].i_te == sc.gi->g->nRows() - 1);
+    }
+    // Further inside (1e-5 m): out of order with the outlet, the edge named with
+    // the remedy
+    try
+    {
+        yams::api::make_case(moved(1e-5));
+        FAIL("a trailing edge just before the outlet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("the trailing edge of blade row Impeller is not upstream of the outlet station") != std::string::npos);
+        CHECK(m.find("extend the channel downstream") != std::string::npos);
+    }
+    // Feet {1, 1} given with a shape: the shape on the walls' ends, the outlet
+    auto pb = yams::tests::centrifugal_problem(false);
+    pb.rows[0].te = yams::api::Station{.hub = 1., .shroud = 1., .shape = pb.rows[0].te_trace};
+    pb.rows[0].te_trace.reset();
+    std::vector<yams::api::RowStations> rows;
+    const auto sc = yams::api::make_case(pb, &rows);
+    CHECK(rows[0].i_te == sc.gi->g->nRows() - 1);
+}
+
+TEST_CASE("meridionalapi.leading_edge_on_the_inlet")
+{
+    // The solver takes its inlet conditions on the first station: a leading edge
+    // there is refused, the row named, the remedy given.
+    auto pb = annulus_rotor();
+    pb.rows[0].le_trace = straight(0., 0.5, 0., 1.0);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a leading edge on the inlet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CHECK(m.find("leading edge of blade row R1") != std::string::npos);
+        CHECK(m.find("extend the channel upstream") != std::string::npos);
+    }
+    // A trace that does not cross the channel: its row and edge named
+    pb.rows[0].le_trace = straight(0.4, 1.2, 0.5, 1.5);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a trace outside the channel was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("blade row R1's leading edge: ") != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.edges_by_feet")
+{
+    // A row's edges by their feet: the stations of the straight traces between the
+    // same points (the walls' parameters are their z here).
+    auto pb = annulus_rotor();
+    pb.rows[0].le = yams::api::Station{.hub = 0.38, .shroud = 0.42};
+    pb.rows[0].te = yams::api::Station{.hub = 0.58, .shroud = 0.64};
+    auto pt = annulus_rotor();
+    pt.rows[0].le_trace = straight(0.38, 0.5, 0.42, 1.0);
+    pt.rows[0].te_trace = straight(0.58, 0.5, 0.64, 1.0);
+    std::vector<yams::api::RowStations> rf, rt;
+    const auto sf = yams::api::make_case(pb, &rf), st = yams::api::make_case(pt, &rt);
+    const auto &gf = *sf.gi->g, &gt = *st.gi->g;
+    REQUIRE(gf.nRows() == gt.nRows());
+    CHECK(rf[0].i_le == rt[0].i_le);
+    CHECK(rf[0].i_te == rt[0].i_te);
+    for (size_t i = 0; i < gf.nRows(); i++)
+        for (size_t j = 0; j < gf.nCols(); j++)
+        {
+            CHECK(gf(i, j).x == doctest::Approx(gt(i, j).x).epsilon(1e-9));
+            CHECK(gf(i, j).y == doctest::Approx(gt(i, j).y).epsilon(1e-9));
+        }
+
+    // both a trace and feet: refused
+    pb.rows[0].le_trace = pt.rows[0].le_trace;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("an edge given both by its trace and its feet was accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        CHECK(std::string{e.what()}.find("blade row R1's leading edge: given both") != std::string::npos);
+    }
+
+    // The centrifugal template not prolonged, its trailing edge by its feet on the
+    // walls' ends: the outlet, as its trace
+    auto pc = yams::tests::centrifugal_problem(false);
+    const auto by_trace = yams::api::make_case(pc);
+    pc.rows[0].te_trace.reset();
+    pc.rows[0].te = yams::api::Station{.hub = 1., .shroud = 1.};
+    std::vector<yams::api::RowStations> rc;
+    const auto by_feet = yams::api::make_case(pc, &rc);
+    const auto &ga = *by_trace.gi->g, &gb = *by_feet.gi->g;
+    REQUIRE(ga.nRows() == gb.nRows());
+    CHECK(rc[0].i_te == gb.nRows() - 1);
+    for (size_t i = 0; i < ga.nRows(); i++)
+        for (size_t j = 0; j < ga.nCols(); j++)
+        {
+            CHECK(gb(i, j).x == doctest::Approx(ga(i, j).x).epsilon(1e-9));
+            CHECK(gb(i, j).y == doctest::Approx(ga(i, j).y).epsilon(1e-9));
+        }
+}
+
+TEST_CASE("meridionalapi.station_spacing_modes")
+{
+    // Rotor 37 with its inlet and outlet given by their feet at the walls' starts
+    // and ends: spread by z as without them (StationSpacing::Auto), the same run to
+    // the bit; by the arc lengths on request, a different grid.
+    auto pb = yams::tests::rotor37();
+    const auto ref = yams::api::solve(pb);
+    REQUIRE(ref.status == yams::api::Status::Converged);
+    auto pf = pb;
+    pf.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
+    pf.outlet_station = yams::api::Station{.hub = 1., .shroud = 1.};
+    const auto feet = yams::api::solve(pf);
+    REQUIRE(feet.status == yams::api::Status::Converged);
+    CHECK(feet.iterations == ref.iterations);
+    const auto &ga = *ref.solver_case.gi->g, &gb = *feet.solver_case.gi->g;
+    REQUIRE(ga.nRows() == gb.nRows());
+    bool same = true;
+    for (size_t i = 0; i < ga.nRows(); i++)
+        for (size_t j = 0; j < ga.nCols(); j++)
+            same = same && ga(i, j).x == gb(i, j).x && ga(i, j).y == gb(i, j).y && ga(i, j).Vm == gb(i, j).Vm;
+    CHECK(same);
+
+    pf.options.station_spacing = yams::api::StationSpacing::ArcLength;
+    const auto arc = yams::api::make_case(pf);
+    const auto &gc = *arc.gi->g;
+    double moved = 0.;
+    for (size_t i = 0; i < gc.nRows(); i++)
+        moved = std::max(moved, std::abs(gc(i, 0).x - ga(i, 0).x));
+    CHECK(moved > 0.);
+
+    // by z on walls along which z does not increase: refused
+    auto pr = radial_diffuser();
+    pr.options.station_spacing = yams::api::StationSpacing::Z;
+    CHECK_THROWS_AS(yams::api::make_case(pr), std::invalid_argument);
+}
+
+TEST_CASE("meridionalapi.wiesner_centrifugal_only")
+{
+    // The radius ratio of Wiesner's model: under 1 on the centrifugal impeller, 1
+    // on an axial rotor of a cylindrical channel
+    const auto pc = yams::tests::centrifugal_problem();
+    const double ratio = yams::api::row_radius_ratio(pc, 0);
+    CHECK(ratio > 0.3);
+    CHECK(ratio < 0.7);
+    auto pa = annulus_rotor();
+    CHECK(yams::api::row_radius_ratio(pa, 0) == doctest::Approx(1.));
+    CHECK_THROWS_AS(yams::api::row_radius_ratio(pa, 1), std::invalid_argument);
+
+    // Wiesner on the axial rotor: refused, unless only where centrifugal, the row
+    // then with no slip (the same run as without), warned
+    const auto none = yams::api::solve(pa);
+    REQUIRE(none.status == yams::api::Status::Converged);
+    pa.rows[0].slip = yams::api::Slip{};
+    CHECK_THROWS_AS(yams::api::make_case(pa), std::invalid_argument);
+    pa.rows[0].slip->centrifugal_only = true;
+    const auto res = yams::api::solve(pa);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.iterations == none.iterations);
+    const auto &g = *res.solver_case.gi->g, &gn = *none.solver_case.gi->g;
+    for (size_t j = 0; j < g.nCols(); j++)
+        CHECK(g(g.nRows() - 1, j).Vu == gn(gn.nRows() - 1, j).Vu);
+    REQUIRE(res.warnings.size() == 1u);
+    CHECK(res.warnings[0].find("blade row R1: not centrifugal") != std::string::npos);
+
+    // An axial rotor whose hub rises (0.5 to 0.6): r1 / r2 = 0.992, where Wiesner's
+    // correction takes sigma to about 0 (Vu reversed at the trailing edge, no
+    // work). Not clearly centrifugal: no slip, the run of the rotor without it,
+    // warned
+    {
+        auto pr = annulus_rotor();
+        pr.hub = straight(0., 0.5, 1., 0.6);
+        const double ratio = yams::api::row_radius_ratio(pr, 0);
+        CHECK(ratio > yams::api::wiesner_ratio_warning);
+        CHECK(ratio < 1.);
+        const auto ref = yams::api::solve(pr);
+        REQUIRE(ref.status == yams::api::Status::Converged);
+        pr.rows[0].slip = yams::api::Slip{.centrifugal_only = true};
+        const auto rr = yams::api::solve(pr);
+        REQUIRE(rr.status == yams::api::Status::Converged);
+        CHECK(rr.iterations == ref.iterations);
+        const auto &ga = *rr.solver_case.gi->g, &gb = *ref.solver_case.gi->g;
+        for (size_t j = 0; j < ga.nCols(); j++)
+        {
+            CHECK(ga(rr.rows[0].i_te, j).Vu == gb(ref.rows[0].i_te, j).Vu);
+            CHECK(ga(rr.rows[0].i_te, j).Vu > 0.);
+        }
+        REQUIRE(rr.warnings.size() == 1u);
+        CHECK(rr.warnings[0].find("blade row R1: not centrifugal") != std::string::npos);
+    }
+
+    // on the centrifugal impeller, centrifugal_only changes nothing
+    auto p1 = yams::tests::centrifugal_problem(), p2 = p1;
+    p1.rows[0].slip = yams::api::Slip{};
+    p2.rows[0].slip = yams::api::Slip{.centrifugal_only = true};
+    const auto r1 = yams::api::solve(p1), r2 = yams::api::solve(p2);
+    CHECK(r1.iterations == r2.iterations);
+    const auto &g1 = *r1.solver_case.gi->g, &g2 = *r2.solver_case.gi->g;
+    CHECK(g1(r1.rows[0].i_te, 5).Vu == g2(r2.rows[0].i_te, 5).Vu);
+}
+
+TEST_CASE("meridionalapi.solver_refuses_leading_edge_on_first_station")
+{
+    // The leading edge's station takes its rothalpy and r Vu from the station
+    // upstream: a SolverCase built without the API with i1 = 0 is refused, not read
+    // out of the grid
+    auto sc = yams::api::make_case(annulus_rotor());
+    sc.bld_info_lst[0].i1 = 0;
+    CHECK_THROWS_AS(yams::curvature_solver(sc), std::invalid_argument);
 }

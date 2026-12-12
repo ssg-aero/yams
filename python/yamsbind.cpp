@@ -593,7 +593,8 @@ PYBIND11_MODULE(yams, m)
     )
     .def("setPtIn",&BladeToBladeCurvatureSolver<T>::setPtIn)
     .def("setTtIn",&BladeToBladeCurvatureSolver<T>::setTtIn)
-    .def("setDr",&BladeToBladeCurvatureSolver<T>::setDr)
+    .def("setDr",&BladeToBladeCurvatureSolver<T>::setDr, "Stream sheet thickness of each plane, radial (b / |cos(phi)|)")
+    .def("setThickness",&BladeToBladeCurvatureSolver<T>::setThickness, "Stream sheet thickness of each plane, normal to the stream line (any stream line, radial too)")
     .def(
         "computeW", 
         py::overload_cast<>(&BladeToBladeCurvatureSolver<T>::computeW)
