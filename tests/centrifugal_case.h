@@ -6,6 +6,8 @@
 // - hub, shroud: Turbo Blade Forge's casings, an axial inlet turning to radial as a
 //   quarter of an ellipse (cubic), each prolonged radially from R2 = 0.05 to R3 =
 //   0.075 (three more poles on the same line, a knot of multiplicity 3 at R2);
+//   not prolonged (prolonged = false), the template as it is: the casings end at
+//   R2, on the trailing edge;
 // - the impeller: 12 blades, 80 000 rpm; its leading edge radial at z = 0, its
 //   trailing edge axial at R2, from the hub (z = 0.035) to the shroud (z = 0.030);
 // - metal angle: linear from the leading edge's to the trailing edge's, and
@@ -26,15 +28,19 @@ namespace yams::tests
     inline constexpr double centrifugal_r2 = 0.05;
     inline constexpr double centrifugal_r3 = 1.5 * centrifugal_r2;
 
-    inline yams::api::Problem centrifugal_problem()
+    inline yams::api::Problem centrifugal_problem(bool prolonged = true)
     {
         using yams::api::Curve2d;
         // a casing from the axial inlet at r1 to the radial exit at (x2, r2), then
         // radial up to r3
-        auto casing = [](double r1, double x2)
+        auto casing = [prolonged](double r1, double x2)
         {
             constexpr double inlet = 0.0165, k = 0.55, r2 = centrifugal_r2, r3 = centrifugal_r3;
             const double d = r3 - r2;
+            if (!prolonged)
+                return Curve2d{{{-inlet, r1}, {-0.5 * inlet, r1}, {0., r1}, {k * x2, r1}, {x2, r2 - k * (r2 - r1)}, {x2, r2}},
+                               {0., 0., 0., 0., 1. / 3., 2. / 3., 1., 1., 1., 1.},
+                               3};
             return Curve2d{{{-inlet, r1}, {-0.5 * inlet, r1}, {0., r1}, {k * x2, r1}, {x2, r2 - k * (r2 - r1)}, {x2, r2},
                             {x2, r2 + d / 3.}, {x2, r2 + 2. * d / 3.}, {x2, r3}},
                            {0., 0., 0., 0., 1. / 3., 2. / 3., 1., 1., 1., 2., 2., 2., 2.},

@@ -50,6 +50,14 @@ namespace yams::api
         /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
         /// Wiesner's model (wiesner_slip), for centrifugal impellers only
         std::function<double(double)> factor;
+        /// Wiesner's model only on a clearly centrifugal row, r1 / r2 at most
+        /// wiesner_ratio_warning (0.9, row_radius_ratio); on any other row no slip,
+        /// and solve warns (Result::warnings). For a caller passing the same slip
+        /// to all its rows: an axial rotor whose hub rises has r1 / r2 just under
+        /// 1, where Wiesner's correction takes sigma to about 0 and the rotor would
+        /// do no work. False: Wiesner on every row with r1 < r2 (warned over 0.9),
+        /// make_case refusing the others.
+        bool centrifugal_only{false};
     };
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
@@ -82,6 +90,21 @@ namespace yams::api
     }
 
     /// Blade row: its edges at constant z, or along their meridional traces
+    /// A computing station across the channel: the segment between its feet on the
+    /// walls, or a curve.
+    struct Station
+    {
+        /// Foot on the hub: the hub's parameter normalised to [0, 1] over its
+        /// bounds (0 at its start, the inlet; Turbo Blade Forge's StationFeet, the
+        /// HUB_SHR_SPANS of tbs)
+        double hub{};
+        double shroud{};  ///< foot on the shroud: its parameter normalised to [0, 1]
+        /// The station's shape, a (z, r) curve across the channel (either way): when
+        /// given, the station is its part between the walls, cut or prolonged there as
+        /// an edge trace (BladeRow::le_trace), and the feet are not used.
+        std::optional<Curve2d> shape;
+    };
+
     struct BladeRow
     {
         std::string name;
@@ -96,7 +119,12 @@ namespace yams::api
         /// way). When given, the edge's computing station follows the part of the
         /// trace between the hub and the shroud, and z_le / z_te are not used. A trace
         /// going beyond a wall is cut there; one stopping short of it (a tip gap) is
-        /// prolonged along its end's tangent.
+        /// prolonged along its end's tangent. The last row's trailing edge may lie on
+        /// the end of the channel, both its ends on the walls' ends within 1e-4 of the
+        /// outlet's length (a single impeller, its trailing edge at the channel's
+        /// exit): its station is then the outlet, with no outlet station given or one
+        /// of the same feet. A leading edge on the start of the channel is refused
+        /// (the inlet conditions are taken on the first station).
         std::optional<Curve2d> le_trace;
         std::optional<Curve2d> te_trace;
         // (the fields below came after the others: kept last, for designated
@@ -106,6 +134,13 @@ namespace yams::api
         /// blades): they count in the slip model's blade count, Z = blade_count +
         /// splitter_count, and nowhere else (no blockage is modelled)
         size_t splitter_count{};
+        /// The edges by their feet on the walls (or a shape), when their traces are
+        /// not given: the leading edge's station is le's, the trailing edge's te's
+        /// (Problem::inlet_station's convention), and z_le / z_te are not used. The
+        /// fallback of a radial row whose traces are unusable: its edges' stations
+        /// between the points where they meet the walls. With a trace too: refused.
+        std::optional<Station> le;
+        std::optional<Station> te;
     };
 
     /// Inlet conditions as functions of the relative span l in [0, 1] (hub to shroud).
@@ -131,6 +166,26 @@ namespace yams::api
     /// Perfect gas: R, cp (gamma follows) and the entropy origin, shared with the
     /// blade-to-blade solver.
     using Gas = PerfectGas<double>;
+
+    /// How the stations are spread along the walls (Options::station_spacing).
+    enum class StationSpacing
+    {
+        /// By z when z increases along both walls (given inlet or outlet stations
+        /// or not), else by the arc lengths
+        Auto,
+        /// By z: inlet and outlet of constant z at the walls' common z range by
+        /// default, stations in between spread along z. Needs z increasing along both
+        /// walls.
+        Z,
+        /// By the walls' arc lengths: inlet and outlet between the walls' ends by
+        /// default, stations in between spread along their mean arc length. Any
+        /// channel. Take it for a centrifugal impeller whose walls end radial with z
+        /// still increasing (Auto would spread its stations by z, crowding them where
+        /// the walls turn radial): on Turbo Blade Forge's template not prolonged,
+        /// the least cos(phi + gamma) 0.88 instead of 0.70, 495 iterations instead
+        /// of 699.
+        ArcLength,
+    };
 
     /// The radial equilibrium's terms in the meridional gradient of Vm along oblique
     /// stations (Options::meridional_gradient).
@@ -202,6 +257,10 @@ namespace yams::api
         /// on the solution's grid (Result::warnings): Vm r about 5 % off there on a
         /// radial diffuser.
         double warn_crossing_cos{0.9};
+        /// How the stations are spread along the walls (StationSpacing): by z by
+        /// default when z increases along both walls, whether the inlet and outlet
+        /// stations are given or not.
+        StationSpacing station_spacing{StationSpacing::Auto};
         /// The radial equilibrium's terms in the meridional gradient of Vm along
         /// oblique stations (SolverCase::use_meridional_grad,
         /// compute_meridional_gradients; doc/design/meridional-gradient.md). Without
@@ -227,21 +286,6 @@ namespace yams::api
     using yams::default_relax_constant;
     using yams::max_relax_constant;
 
-    /// A computing station across the channel: the segment between its feet on the
-    /// walls, or a curve.
-    struct Station
-    {
-        /// Foot on the hub: the hub's parameter normalised to [0, 1] over its
-        /// bounds (0 at its start, the inlet; Turbo Blade Forge's StationFeet, the
-        /// HUB_SHR_SPANS of tbs)
-        double hub{};
-        double shroud{};  ///< foot on the shroud: its parameter normalised to [0, 1]
-        /// The station's shape, a (z, r) curve across the channel (either way): when
-        /// given, the station is its part between the walls, cut or prolonged there as
-        /// an edge trace (BladeRow::le_trace), and the feet are not used.
-        std::optional<Curve2d> shape;
-    };
-
     /**
      * The channel, its blade rows and conditions.
      *
@@ -250,14 +294,15 @@ namespace yams::api
      * (above it in an axial channel, at smaller z in the radial part of a centrifugal
      * impeller). The blade rows are given in order from the inlet to the outlet.
      *
-     * When z increases along both walls and neither the inlet nor the outlet station is
-     * given, the stations are placed by z, as the API always did: inlet and outlet of
-     * constant z at the walls' common z range, stations in between spread along z.
-     * Otherwise (an axial, mixed or radial channel, z constant or decreasing along
-     * the walls), the stations are placed along the walls' arc lengths: inlet and
-     * outlet by default between the walls' ends, stations in between spread along the
-     * mean arc length of the walls; a row edge without a trace (z_le, z_te) is then
-     * the station of constant z, which each wall must reach once.
+     * When z increases along both walls, the stations are placed by z
+     * (Options::station_spacing, Auto), as the API always did: inlet and outlet of
+     * constant z at the walls' common z range unless given, stations in between
+     * spread along z. Otherwise (a radial channel, z constant or decreasing along the
+     * walls), or with StationSpacing::ArcLength, they are placed along the walls' arc
+     * lengths: inlet and outlet by default between the walls' ends, stations in
+     * between spread along the mean arc length of the walls; a row edge without a
+     * trace or feet (z_le, z_te) is then the station of constant z, which each wall
+     * must reach once.
      *
      * Oblique stations: the radial equilibrium along a station that is not normal to
      * the stream lines takes the meridional gradient of Vm, from the stream tubes'
@@ -370,6 +415,8 @@ namespace yams::api
         ///   them (slow iterations): how many points, the least value and where;
         /// - Wiesner's slip on a row whose radius ratio r1 / r2 is over
         ///   wiesner_ratio_warning;
+        /// - Wiesner's slip with Slip::centrifugal_only on a row whose r1 / r2 is
+        ///   over wiesner_ratio_warning: no slip there;
         /// - a run diverged with the meridional gradient's terms in
         ///   MeridionalGradient::Auto, run again without them (this result).
         std::vector<std::string> warnings;
@@ -796,6 +843,56 @@ namespace yams::api
             return st;
         }
 
+        /// An edge trace's ends are on the walls' ends within this fraction of the
+        /// distance between the walls' ends (5e-7 m on Turbo Blade Forge's
+        /// centrifugal template: a trace from a numerical intersection is there).
+        inline constexpr double end_station_tolerance = 1e-4;
+
+        /// The station of an edge trace lying on the walls' starts (at_end false: the
+        /// inlet) or ends (at_end true: the outlet): both its ends there, within
+        /// end_station_tolerance of the distance between them, its points sampled evenly along its length
+        /// from the hub. None if its ends are elsewhere.
+        inline std::optional<StationShape> end_station(const Curve2d &trace, const Wall &hub, const Wall &shroud, bool at_end,
+                                                       size_t n)
+        {
+            const double c_hub = at_end ? hub.c_end() : hub.c_begin(), c_shroud = at_end ? shroud.c_end() : shroud.c_begin();
+            const Vec2 h = hub.point(c_hub), sh = shroud.point(c_shroud);
+            const double tol = end_station_tolerance * std::hypot(sh[0] - h[0], sh[1] - h[1]);
+            auto [u1, u2] = trace.bounds();
+            const auto a = trace(u1), b = trace(u2);
+            auto is_near = [tol](const auto &p, const Vec2 &q) { return std::hypot(p[0] - q[0], p[1] - q[1]) <= tol; };
+            const bool forward = is_near(a, h) && is_near(b, sh), backward = is_near(b, h) && is_near(a, sh);
+            if (!forward && !backward)
+                return std::nullopt;
+            // the trace from the hub, its length
+            const size_t n_trace = 400;
+            std::vector<Vec2> pts(n_trace + 1);
+            std::vector<double> len(n_trace + 1, 0.);
+            for (size_t k = 0; k <= n_trace; k++)
+            {
+                const double u = forward ? u1 + (u2 - u1) * k / n_trace : u2 - (u2 - u1) * k / n_trace;
+                const auto p = trace(u);
+                pts[k] = {p[0], p[1]};
+                if (k > 0)
+                    len[k] = len[k - 1] + std::hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+            }
+            pts.front() = h;
+            pts.back() = sh;
+            StationShape st{c_hub, c_shroud, std::vector<Vec2>(n)};
+            size_t k = 0;
+            for (size_t j = 0; j < n; j++)
+            {
+                const double s = len[n_trace] * j / (n - 1), t = double(j) / (n - 1);
+                while (k + 1 < n_trace && len[k + 1] < s)
+                    k++;
+                const double dl = len[k + 1] - len[k];
+                const double w = dl > 0. ? std::clamp((s - len[k]) / dl, 0., 1.) : 0.;
+                for (int c = 0; c < 2; c++)
+                    st.dev[j][c] = pts[k][c] + w * (pts[k + 1][c] - pts[k][c]) - (h[c] + t * (sh[c] - h[c]));
+            }
+            return st;
+        }
+
         /// The station a fraction s of the way from a to b.
         inline StationShape blend(const StationShape &a, const StationShape &b, double s)
         {
@@ -811,7 +908,11 @@ namespace yams::api
         {
             const Vec2 h = hub.point(st.c_hub), s = shroud.point(st.c_shroud);
             if (hub.mode() == WallCoord::Z && !(s[1] > h[1]))
-                throw std::invalid_argument("yams: the shroud must be above the hub");
+                throw std::invalid_argument(
+                    "yams: a station's foot on the shroud is not above its foot on the hub, the walls followed by z "
+                    "(Options::station_spacing Auto or Z): the shroud must be above the hub; where a wall turns radial, "
+                    "a foot given by its parameter moves fast in r there: put the station on the walls' ends exactly, "
+                    "or take StationSpacing::ArcLength");
             const size_t n = st.dev.size();
             std::vector<Vec2> pts(n);
             for (size_t j = 0; j < n; j++)
@@ -913,11 +1014,13 @@ namespace yams::api
         // (about a hundred intervals): the grid points are every n_sub-th of them.
         const size_t n_sub = (100 + nj - 2) / (nj - 1);
         const size_t n_shape = (nj - 1) * n_sub + 1;
-        // The walls followed by z, as the API always did, for a channel of
-        // z increasing along both walls whose inlet and outlet are not given;
-        // else by their arc lengths.
-        const bool by_z = !pb.inlet_station && !pb.outlet_station &&
-                          detail::z_increasing(pb.hub) && detail::z_increasing(pb.shroud);
+        // The walls followed by z, as the API always did, for a channel of z
+        // increasing along both walls (StationSpacing::Auto, whether its inlet and
+        // outlet are given or not); else by their arc lengths.
+        const bool z_up = detail::z_increasing(pb.hub) && detail::z_increasing(pb.shroud);
+        if (opt.station_spacing == StationSpacing::Z && !z_up)
+            throw std::invalid_argument("yams: stations spread by z (StationSpacing::Z) need z increasing along both walls");
+        const bool by_z = opt.station_spacing != StationSpacing::ArcLength && z_up;
         const auto coord = by_z ? detail::WallCoord::Z : detail::WallCoord::ArcLength;
         const detail::Wall hub{pb.hub, "hub", coord}, shroud{pb.shroud, "shroud", coord};
         if (!by_z)
@@ -936,14 +1039,94 @@ namespace yams::api
         auto c_out = [&](const detail::Wall &w) { return by_z ? std::min(hub.z_end(), shroud.z_end()) : w.c_end(); };
         std::vector<detail::StationShape> hard{
             pb.inlet_station ? station(*pb.inlet_station) : detail::straight_station(c_in(hub), c_in(shroud), n_shape)};
+        // A row's edge: its trace's station, the inlet's or the outlet's when the
+        // trace lies on the walls' starts or ends (a single impeller whose trailing
+        // edge is the end of the channel), else the station of constant z. The
+        // errors name the row and the edge.
+        // which edges lie on the walls' starts (-1) or ends (1); the outlet merged
+        // with such an edge
+        std::vector<int> edge_on_end;
+        bool outlet_on_edge = false;
+        auto edge_station = [&](const BladeRow &row, bool te) -> detail::StationShape
+        {
+            const auto &trace = te ? row.te_trace : row.le_trace;
+            const auto &feet = te ? row.te : row.le;
+            const std::string what = "yams: blade row " + row.name + "'s " + (te ? "trailing" : "leading") + " edge: ";
+            if (trace && feet)
+                throw std::invalid_argument(what + "given both by its trace and by its feet (BladeRow::" + (te ? "te" : "le") + "), give one");
+            try
+            {
+                if (feet && !feet->shape)
+                {
+                    // on the walls' ends (starts): as a trace there
+                    if (feet->hub == feet->shroud && (feet->hub == 0. || feet->hub == 1.))
+                        edge_on_end.back() = feet->hub == 1. ? 1 : -1;
+                    return station(*feet);
+                }
+                // a trace, or feet given by a shape: the same
+                const auto *curve = feet ? &*feet->shape : trace ? &*trace : nullptr;
+                if (!curve)
+                    return detail::constant_z(hub, shroud, te ? row.z_te : row.z_le, n_shape);
+                for (bool at_end : {false, true})
+                    if (auto st = detail::end_station(*curve, hub, shroud, at_end, n_shape))
+                    {
+                        edge_on_end.back() = at_end ? 1 : -1;
+                        return *st;
+                    }
+                return detail::trace_station(*curve, hub, shroud, n_shape);
+            }
+            catch (const std::invalid_argument &e)
+            {
+                const std::string m = e.what();
+                throw std::invalid_argument(what + (m.starts_with("yams: ") ? m.substr(6) : m));
+            }
+        };
+        // the index in hard of each row's edges (2 r: leading, 2 r + 1: trailing)
+        std::vector<size_t> edge_hard;
         for (const auto &row : pb.rows)
         {
             if (!row.metal_angle)
                 throw std::invalid_argument("yams: blade row " + row.name + " has no metal angle");
-            hard.push_back(row.le_trace ? detail::trace_station(*row.le_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_le, n_shape));
-            hard.push_back(row.te_trace ? detail::trace_station(*row.te_trace, hub, shroud, n_shape) : detail::constant_z(hub, shroud, row.z_te, n_shape));
+            for (bool te : {false, true})
+            {
+                edge_hard.push_back(hard.size());
+                edge_on_end.push_back(0);
+                hard.push_back(edge_station(row, te));
+            }
         }
         hard.push_back(pb.outlet_station ? station(*pb.outlet_station) : detail::straight_station(c_out(hub), c_out(shroud), n_shape));
+        // The first leading edge on the walls' starts, the last trailing edge on
+        // their ends: one station with the inlet (the outlet), the edge's shape, in
+        // place of the default one, or of the one given if its feet are the same
+        // (within 1e-9 of the walls' lengths)
+        if (!pb.rows.empty())
+        {
+            const double tol_hub = 1e-9 * (hub.c_end() - hub.c_begin()), tol_shroud = 1e-9 * (shroud.c_end() - shroud.c_begin());
+            auto same_feet = [&](const detail::StationShape &a, const detail::StationShape &b)
+            { return std::abs(a.c_hub - b.c_hub) <= tol_hub && std::abs(a.c_shroud - b.c_shroud) <= tol_shroud; };
+            if (edge_on_end.back() == 1)
+            {
+                if (pb.outlet_station && !same_feet(hard[hard.size() - 2], hard.back()))
+                    throw std::invalid_argument("yams: the trailing edge of blade row " + pb.rows.back().name +
+                                                " lies on the end of the channel, the outlet station given elsewhere: "
+                                                "give no outlet station (the edge's is the outlet), or extend the channel past the edge");
+                hard.pop_back();
+                outlet_on_edge = true;
+            }
+            // a leading edge on the inlet: refused, the leading edge's station takes
+            // its rothalpy and r Vu from the station upstream (i1 - 1, out of the
+            // grid at the inlet: eq_massflow_blade_direct; curvature_solver refuses
+            // i1 = 0)
+            if (edge_on_end.front() == -1)
+                throw std::invalid_argument("yams: the leading edge of blade row " + pb.rows.front().name +
+                                            " lies on the start of the channel: extend the channel upstream of it");
+        }
+        // an edge on the wrong end of the channel
+        for (size_t e = 0; e < edge_on_end.size(); e++)
+            if ((edge_on_end[e] == 1 && e + 1 != edge_on_end.size()) || (edge_on_end[e] == -1 && e != 0))
+                throw std::invalid_argument("yams: the " + std::string(e % 2 ? "trailing" : "leading") + " edge of blade row " +
+                                            pb.rows[e / 2].name + " lies on the " + (edge_on_end[e] == 1 ? "end" : "start") +
+                                            " of the channel: only the last trailing edge can be on its end");
         // In order along the hub, the shroud and in between
         std::vector<std::vector<detail::Vec2>> hard_pts;
         for (const auto &st : hard)
@@ -964,8 +1147,27 @@ namespace yams::api
                                                                  : "yams: the outlet station leaves the channel between the hub and the shroud")
                                                    : "yams: a blade row edge's station leaves the channel between the hub and the shroud");
                     }
-        const char *order_error = "yams: blade rows must be inside the channel, in order from the inlet to the outlet, "
-                                  "with their leading edge before their trailing edge and no overlap";
+        // The hard stations in order, the pair out of order named, with the remedy
+        // when it is the inlet or the outlet
+        auto hard_name = [&](size_t k) -> std::string
+        {
+            for (size_t e = 0; e < edge_hard.size(); e++)
+                if (edge_hard[e] == k)
+                    return "the " + std::string(e % 2 ? "trailing" : "leading") + " edge of blade row " + pb.rows[e / 2].name;
+            return k == 0 ? "the inlet station" : "the outlet station";
+        };
+        auto order_error = [&](size_t k)
+        {
+            std::string m = "yams: " + hard_name(k - 1) + " is not upstream of " + hard_name(k) +
+                            " (blade rows inside the channel, in order from the inlet to the outlet, with their leading edge "
+                            "before their trailing edge and no overlap)";
+            if (k + 1 == hard.size() && !outlet_on_edge && !pb.rows.empty() && edge_hard.back() == k - 1)
+                m += ": a trailing edge at the end of the channel must lie on it (its trace's ends on the walls' ends, or "
+                     "its feet {1, 1}), else extend the channel downstream of it";
+            else if (k == 1 && !pb.rows.empty() && edge_hard.front() == 1)
+                m += ": extend the channel upstream of the leading edge";
+            return std::invalid_argument(m);
+        };
         for (size_t k = 1; k < hard.size(); k++)
         {
             if (by_z)
@@ -973,12 +1175,12 @@ namespace yams::api
                 // z increasing at every point of the stations
                 for (size_t d = 0; d < n_shape; d++)
                     if (!(hard_pts[k][d][0] > hard_pts[k - 1][d][0]))
-                        throw std::invalid_argument(order_error);
+                        throw order_error(k);
             }
             else if (!(hard[k].c_hub > hard[k - 1].c_hub && hard[k].c_shroud > hard[k - 1].c_shroud) ||
                      detail::stations_cross(hard_pts[k - 1], hard_pts[k]))
                 // their feet downstream along each wall, the stations not crossing
-                throw std::invalid_argument(order_error);
+                throw order_error(k);
         }
 
         // Stations, counted per block along the mean of the hub and shroud
@@ -1008,7 +1210,10 @@ namespace yams::api
             for (size_t j = 0; j < nj; j++)
             {
                 const auto &p = pts[i][j * n_sub];
-                if (j > 0 && j + 1 < nj && !(hub.side(p) > 0. && shroud.side(p) < 0.))
+                // (an edge on the walls' ends is the channel's end itself: its points
+                // can lie on a wall's prolongation)
+                const bool end_edge = i + 1 == ni && outlet_on_edge;
+                if (j > 0 && j + 1 < nj && !end_edge && !(hub.side(p) > 0. && shroud.side(p) < 0.))
                     throw std::invalid_argument("yams: a computing station leaves the channel between the hub and the shroud (an edge leaning too much for the shape of the walls)");
                 g(i, j).x = p[0];
                 g(i, j).y = p[1];
@@ -1023,8 +1228,8 @@ namespace yams::api
             const auto &row = pb.rows[r];
             BladeInfo<double> b;
             b.name = row.name;
-            b.i1 = static_cast<int>(i_hard[2 * r + 1]);
-            b.i2 = static_cast<int>(i_hard[2 * r + 2]);
+            b.i1 = static_cast<int>(i_hard[edge_hard[2 * r]]);
+            b.i2 = static_cast<int>(i_hard[edge_hard[2 * r + 1]]);
             b.is = (b.i1 + b.i2) / 2;
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
@@ -1045,14 +1250,20 @@ namespace yams::api
                     // edges' radii at the walls (the radii of the edges' mean area)
                     auto rms = [](const std::vector<detail::Vec2> &st)
                     { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
-                    const double r1 = rms(hard_pts[2 * r + 1]), r2 = rms(hard_pts[2 * r + 2]);
+                    const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
                     const double z = double(row.blade_count + row.splitter_count);
-                    if (!(r1 > 0. && r1 < r2))
+                    const bool centrifugal = r1 > 0. && r1 < r2;
+                    // with centrifugal_only, Wiesner only on a clearly centrifugal row
+                    const bool wiesner = row.slip->centrifugal_only ? r1 > 0. && r1 <= wiesner_ratio_warning * r2 : centrifugal;
+                    if (!centrifugal && !row.slip->centrifugal_only)
                         throw std::invalid_argument("yams: blade row " + row.name +
                                                     " is not centrifugal (r1 = " + std::to_string(r1) + ", r2 = " + std::to_string(r2) +
-                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor instead");
-                    b.slip = [k = row.metal_angle, z, r1, r2](double l)
-                    { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
+                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor "
+                                                    "instead, or Slip::centrifugal_only for no slip there");
+                    // not clearly centrifugal with centrifugal_only: no slip (solve warns)
+                    if (wiesner)
+                        b.slip = [k = row.metal_angle, z, r1, r2](double l)
+                        { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
                 }
             }
             blades.push_back(b);
@@ -1165,6 +1376,25 @@ namespace yams::api
         return spacing;
     }
 
+    /// The radius ratio r1 / r2 of blade row `row` that Wiesner's slip takes: the
+    /// root mean squares of its leading and trailing edges' radii at the walls, on
+    /// the stations make_case builds (under 1: a centrifugal row).
+    /// @throw std::invalid_argument for a row out of range, or as make_case
+    inline double row_radius_ratio(const Problem &pb, size_t row)
+    {
+        if (row >= pb.rows.size())
+            throw std::invalid_argument("yams: row_radius_ratio: no blade row " + std::to_string(row));
+        auto p = pb;
+        for (auto &r : p.rows)
+            r.slip.reset();
+        std::vector<RowStations> rows;
+        const auto sc = make_case(p, &rows);
+        const auto &g = *sc.gi->g;
+        const size_t nj = g.nCols();
+        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        return rms(rows[row].i_le) / rms(rows[row].i_te);
+    }
+
     /**
      * @brief Solve a problem.
      *
@@ -1254,7 +1484,11 @@ namespace yams::api
                 if (pb.rows[r].slip && !pb.rows[r].slip->factor)
                 {
                     const double ratio = rms(res.rows[r].i_le) / rms(res.rows[r].i_te);
-                    if (ratio > wiesner_ratio_warning)
+                    if (pb.rows[r].slip->centrifugal_only && !(ratio <= wiesner_ratio_warning))
+                        res.warnings.push_back(std::format(
+                            "blade row {}: not centrifugal (r1 / r2 = {:.3f}, over {}): no slip there (Slip::centrifugal_only)",
+                            pb.rows[r].name, ratio, wiesner_ratio_warning));
+                    else if (ratio > wiesner_ratio_warning)
                         res.warnings.push_back(std::format(
                             "blade row {}: Wiesner's slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
                             "(sigma falls to 0 as r1 / r2 goes to 1): give the slip factor",

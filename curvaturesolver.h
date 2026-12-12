@@ -1113,6 +1113,16 @@ namespace yams
                 std::any_of(params.begin(), params.end(), [nj](const auto &p) { return p.size() != nj; }))
                 throw std::invalid_argument("yams: station_curves and station_params must give one curve and nj parameters per station");
         }
+        // A blade row's leading edge needs a station upstream: its rothalpy and its
+        // r Vu are taken from station i1 - 1 (eq_massflow_blade_direct)
+        for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
+        {
+            const auto &bld = solver_case.bld_info_lst[b];
+            if (!(bld.i1 >= 1 && bld.i1 < bld.i2 && size_t(bld.i2) < ni))
+                throw std::invalid_argument(std::format("yams: blade row {} spans stations {} to {}: its leading edge needs a station "
+                                                        "upstream (i1 >= 1), its trailing edge after it, within the {} stations",
+                                                        b, bld.i1, bld.i2, ni));
+        }
         size_t max_geom=solver_case.max_geom;
         auto eps = solver_case.eps;
         auto tol_rel_mf =solver_case.tol_rel_mf;

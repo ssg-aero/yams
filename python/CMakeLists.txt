@@ -11,6 +11,7 @@ find_package(Python
 )
 message("Python3_SITELIB:" ${Python3_SITELIB})
 find_package(pybind11 REQUIRED)
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MsvcImportedOptions.cmake)
 
 file(GLOB SRC_LIST "*.cpp")
 

@@ -155,8 +155,26 @@ en fin de struct.
 - Le bout « moyeu » de la trace est celui qui coupe le moyeu.
 - `z_le` / `z_te` (sans trace) restent acceptés. Ils deviennent la station de la droite
   z = cte, et sont refusés si un carter coupe cette droite plus d'une fois.
-- On pourra ajouter ensuite `std::optional<Station> le, te`, des bords donnés par leurs
-  pieds sans trace. Ce n'est pas nécessaire à tbf : il passe des traces.
+- `BladeRow::le` / `te` (`std::optional<Station>`, en fin de structure) : un bord
+  donné par ses pieds (ou une forme), sans trace. C'est le repli de tbf quand une
+  trace est inutilisable : en radial, la droite z = cte est refusée, la station entre
+  les pieds du bord ne l'est pas. Une trace et des pieds ensemble sont refusés.
+- **Un BF sur la fin du canal** (trace dont les deux bouts sont sur les fins des
+  carters à 1e-6 près, ou pieds {1, 1}) : sa station est la sortie, une seule station.
+  C'est le gabarit centrifuge de tbf non prolongé, carters arrêtés à R2 sur le BF.
+  Une sortie donnée ailleurs est refusée, avec un message qui nomme la rangée.
+- **Un BA sur le début du canal** est refusé (message nommant la rangée et le
+  remède). La station du BA a besoin d'une station amont : sa rothalpie et son r·Vu
+  viennent de i1 − 1 (`eq_massflow_blade_direct`). Avec i1 = 0, c'est une lecture
+  hors de la grille (`g(-1, j)`), un comportement indéfini ; l'essai, avant le refus,
+  divergeait en 18 itérations. `curvature_solver` refuse aussi i1 < 1, pour les
+  appelants qui construisent `SolverCase` sans l'API.
+- **Tolérance des bords sur les fins du canal :** 1e-4 de la longueur de la sortie
+  (`detail::end_station_tolerance`, 0,5 µm sur le gabarit centrifuge). Une station
+  hors d'ordre est nommée, avec le remède quand c'est la sortie ou l'entrée. Une
+  `Station` donnée par une forme (`shape`) est traitée comme une trace.
+- Les erreurs d'une trace nomment sa rangée et son bord (« blade row X's trailing
+  edge: … »).
 
 ### 2.4 Ordre le long du canal
 
@@ -172,12 +190,18 @@ en fin de struct.
 ### 2.5 Compatibilité
 
 - **Aucune rupture de source.** Tous les champs actuels gardent leur sens.
-- **Cas axiaux et mixtes** (carters à z croissant, sans `inlet_station`/`outlet_station`) :
+- **Cas axiaux et mixtes** (carters à z croissant, `inlet_station`/`outlet_station`
+  donnés ou non : `Options::station_spacing`, `Auto`) :
   les carters y sont suivis par z **par défaut**, comme avant : la répartition des
   stations en z est gardée pour ne pas déplacer les résultats des consommateurs actuels. Grilles et solutions sont **identiques
   bit à bit** : vérifié sur Rotor 37 (grille et solution), sur un moyeu bossu avec une
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
-  ne vaut donc que pour les autres canaux.
+  ne vaut donc que pour les autres canaux, ou sur demande (`StationSpacing::ArcLength`).
+  Elle est préférable sur une roue centrifuge dont les carters finissent radiaux à z
+  encore croissant : sur le gabarit de tbf non prolongé, cos(φ + γ) minimal 0,88 au
+  lieu de 0,70, 495 itérations au lieu de 699. Rotor 37 donné par ses pieds {0, 0} /
+  {1, 1} redonne le même calcul au bit près (avant ce découplage, Vm bougeait de 2e-5
+  et il fallait 191 itérations au lieu de 189).
   - Cette identité au bit près vaut pour le **méridien** seulement. L'aube-à-aube ne
     l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
     (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
@@ -193,16 +217,23 @@ en fin de struct.
   le canal en z mais le croise géométriquement (il faut alors une entrée ou une sortie
   par ses pieds, ou des carters non monotones en z).
 - Pour tbf, la migration est simple :
-  - passer `inlet_station`/`outlet_station` depuis ses `StationFeet` ;
+  - passer `inlet_station`/`outlet_station` depuis ses `StationFeet` (la
+    répartition reste en z sur un canal à z croissant) ;
+  - pour un canal qui devient radial (centrifuge), passer
+    `Options::station_spacing = StationSpacing::ArcLength` : `Auto` y garde la
+    répartition en z tant que z croît, et serre les stations là où les carters
+    tournent. Sur le gabarit centrifuge non prolongé, cos(φ + γ) minimal 0,88 au lieu
+    de 0,70, et 495 itérations au lieu de 699 ;
   - trier les rangées par le pied de leur BA ;
-  - abandonner le repli `zStart`/`zEnd`. En abscisse curviligne, un bord sans trace est la
-    droite z = cte : elle est refusée si un carter atteint ce z plus d'une fois, comme le
-    BF du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale ;
-  - **corriger ses poids de débit** : `MeridionalCheck.cpp:43-53` intègre ρ·Vm·r·dl sans
-    cos(φ + γ). C'est faux dès que la station n'est pas orthogonale aux lignes de
-    courant (bords inclinés, coude, partie radiale). Il faut utiliser
-    `yams::compute_massflow` ou le poids `f_mf` (ρ·Vm·cos(φ+γ)·r·dl) ;
-  - **corriger le signe de ses angles métal** (§ 4).
+  - remplacer le repli `zStart`/`zEnd` par les pieds des bords (`BladeRow::le` /
+    `te`, § 2.3). En abscisse curviligne, un bord sans trace ni pieds est la droite
+    z = cte : elle est refusée si un carter atteint ce z plus d'une fois, comme le BF
+    du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale ;
+  - Wiesner passé à toutes les rangées : `Slip::centrifugal_only` (§ 2.8) ;
+  - poids de débit : **réglé**. tbf pondère par q(i, j) − q(i, j−1), la différence du
+    débit cumulé de yams, qui porte déjà cos(φ + γ) ;
+  - signe des angles métal : **réglé côté tbf** (sa PR 86 adopte la convention de
+    yams, § 4).
 
 ### 2.6 Écarts à la proposition (implémentation)
 
@@ -291,6 +322,10 @@ struct BladeRow
     correction : sur une rangée axiale, le glissement relève de la déviation (`dev`),
     et un σ_W silencieux (≈ 0,85 à Z = 12) y serait faux. Un facteur donné reste
     possible sur toute rangée.
+  - Avec `Slip::centrifugal_only` (pour un appelant qui passe le même glissement à
+    toutes ses rangées), une rangée non centrifuge n'a pas de glissement au lieu d'un
+    refus, et `solve` l'avertit dans `Result::warnings`. `api::row_radius_ratio(pb,
+    row)` donne le r₁/r₂ que prend Wiesner.
   - **Près de r₁/r₂ = 1,** une rangée à peine centrifuge est acceptée, mais la
     correction y fait tomber σ vers 0 (σ ≈ 0,25 pour Z = 12, κ₂ = 30°, r₁/r₂ = 0,95) :
     c'est hors de la base expérimentale du modèle. Au-delà de r₁/r₂ = 0,9
@@ -377,8 +412,9 @@ struct BladeRow
 - Sur l'hélice, cela demande au rotor de tourner l'écoulement de −79° à +83° : c'est
   la divergence analysée en branche A.
 - Avec rpm = −3000, le même cas n'a plus aucun point en inversion d'écoulement.
-- Les cas test de yams utiliseront la convention yams (angles de signe opposé à ceux
-  de tbf). **tbf doit corriger le signe de son côté.**
+- Les cas test de yams utilisent la convention yams (angles de signe opposé à ceux
+  de l'ancien gabarit de tbf). **Réglé côté tbf : sa PR 86 adopte la convention de
+  yams.** Le cas hélice de signe opposé reste un cas de robustesse.
 
 ## 5. Plan des étapes (un commit cohérent chacune)
 
