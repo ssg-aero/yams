@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+# yams::api: the header-only solver core (meridionalapi.h), linking GBS::gbs
+# only. gbs' package also looks for its own dependencies (Eigen, Boost, TBB,
+# libIGES, VTK), which a conda environment with gbs has.
+include(CMakeFindDependencyMacro)
+find_dependency(GBS 0.7 CONFIG)
+
+include("${CMAKE_CURRENT_LIST_DIR}/yamsTargets.cmake")
+check_required_components(yams)
