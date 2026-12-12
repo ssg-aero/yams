@@ -198,10 +198,13 @@ en fin de struct.
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux, ou sur demande (`StationSpacing::ArcLength`).
   Elle est préférable sur une roue centrifuge dont les carters finissent radiaux à z
-  encore croissant : sur le gabarit de tbf non prolongé, cos(φ + γ) minimal 0,88 au
-  lieu de 0,70, 495 itérations au lieu de 699. Rotor 37 donné par ses pieds {0, 0} /
-  {1, 1} redonne le même calcul au bit près (avant ce découplage, Vm bougeait de 2e-5
-  et il fallait 191 itérations au lieu de 189).
+  encore croissant : sur le gabarit de tbf non prolongé, avec Wiesner et les options
+  par défaut (`MeridionalGradient::Auto`), cos(φ + γ) minimal 0,88 au lieu de 0,70,
+  262 itérations au lieu de 458 (255 au lieu de 456 sans les termes du gradient
+  méridien). Rotor 37 donné par ses pieds {0, 0} / {1, 1} redonne le même calcul au
+  bit près, en 110 itérations (avant ce découplage, et avant la relaxation de
+  `fix/relaxation-stations`, Vm bougeait de 2e-5 et il fallait 191 itérations au lieu
+  de 189).
   - Cette identité au bit près vaut pour le **méridien** seulement. L'aube-à-aube ne
     l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
     (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
@@ -222,8 +225,9 @@ en fin de struct.
   - pour un canal qui devient radial (centrifuge), passer
     `Options::station_spacing = StationSpacing::ArcLength` : `Auto` y garde la
     répartition en z tant que z croît, et serre les stations là où les carters
-    tournent. Sur le gabarit centrifuge non prolongé, cos(φ + γ) minimal 0,88 au lieu
-    de 0,70, et 495 itérations au lieu de 699 ;
+    tournent. Sur le gabarit centrifuge non prolongé, avec Wiesner et les options par
+    défaut, cos(φ + γ) minimal 0,88 au lieu de 0,70, et 262 itérations au lieu de
+    458 ;
   - trier les rangées par le pied de leur BA ;
   - remplacer le repli `zStart`/`zEnd` par les pieds des bords (`BladeRow::le` /
     `te`, § 2.3). En abscisse curviligne, un bord sans trace ni pieds est la droite
@@ -340,11 +344,17 @@ struct BladeRow
   - Dans la rangée : β = κ + w·(β₂ − κ₂), où w est la fraction de m entre le BA et
     le BF. La rampe change la répartition de la charge dans la roue, pas la sortie.
   - Vm₂ est celui de l'itération précédente (retardé, comme la corrélation de
-    déviation existante). Vu₂ est exact à convergence.
+    déviation existante), figé au début de chaque itération depuis
+    `fix/relaxation-stations` (#30, `SolverCase::slip_vm`) : c'est le même Vm, mais il
+    ne bouge plus pendant l'équilibrage du débit de la station du BF, qui faisait
+    diverger la relaxation. Vu₂ est exact à convergence.
   - Une première forme, tan β = tan κ − w·(1 − σ)·ωr/Vm avec le Vm local, a été
     écartée. Le terme en 1/Vm, grand en pied au milieu du coude (Vm ≈ 30 m/s), fait
     osciller la solution : à σ = 0,85, le cas ne converge plus en 3000 itérations.
-    L'écart pris au BF converge en ~270 itérations, comme sans glissement.
+    L'écart pris au BF convergeait en ~270 itérations, comme sans glissement (mesure
+    d'avant la relaxation de #30 ; aujourd'hui, avec les options par défaut, 137
+    itérations en compressible avec Wiesner, environ 150 en incompressible avec ou
+    sans glissement).
   - **Plancher de Vm et plafond d'angle.** Seul Vm₂, au BF, entre dans β₂ : les
     points au plancher de Vm au milieu du coude n'y jouent pas. β₂ est plafonné à 80°
     (`cap_angle`, comme au BA). Le plafond ne tient que si Vm₂ < (1 − σ)·U₂/(tan 80° +
@@ -480,8 +490,10 @@ Chaque étape est un commit de `feat/radial-channel`.
     cette roue : σ est uniforme en hauteur.
   - Au point nominal en compressible, le calcul avec Wiesner converge, sans point au
     plancher (il finit en `FlowReversal` sans glissement).
-  - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge en ~270
-    itérations dans les trois cas.
+  - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge dans les trois
+    cas : en ~270 itérations avant la relaxation de #30, en 151 à 153 aujourd'hui avec
+    les options par défaut (149 à 151 sans les termes du gradient méridien). Au point
+    nominal en compressible avec Wiesner : 137 itérations.
 - **3e vérification :**
   - Stations obliques en radial : erreur bornée et documentée (§ 1), avertissement
     sous cos(φ + γ) = 0,9.
