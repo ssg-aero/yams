@@ -344,11 +344,17 @@ struct BladeRow
   - Dans la rangée : β = κ + w·(β₂ − κ₂), où w est la fraction de m entre le BA et
     le BF. La rampe change la répartition de la charge dans la roue, pas la sortie.
   - Vm₂ est celui de l'itération précédente (retardé, comme la corrélation de
-    déviation existante). Vu₂ est exact à convergence.
+    déviation existante), figé au début de chaque itération depuis
+    `fix/relaxation-stations` (#30, `SolverCase::slip_vm`) : c'est le même Vm, mais il
+    ne bouge plus pendant l'équilibrage du débit de la station du BF, qui faisait
+    diverger la relaxation. Vu₂ est exact à convergence.
   - Une première forme, tan β = tan κ − w·(1 − σ)·ωr/Vm avec le Vm local, a été
     écartée. Le terme en 1/Vm, grand en pied au milieu du coude (Vm ≈ 30 m/s), fait
     osciller la solution : à σ = 0,85, le cas ne converge plus en 3000 itérations.
-    L'écart pris au BF converge en ~270 itérations, comme sans glissement.
+    L'écart pris au BF convergeait en ~270 itérations, comme sans glissement (mesure
+    d'avant la relaxation de #30 ; aujourd'hui, avec les options par défaut, 137
+    itérations en compressible avec Wiesner, environ 150 en incompressible avec ou
+    sans glissement).
   - **Plancher de Vm et plafond d'angle.** Seul Vm₂, au BF, entre dans β₂ : les
     points au plancher de Vm au milieu du coude n'y jouent pas. β₂ est plafonné à 80°
     (`cap_angle`, comme au BA). Le plafond ne tient que si Vm₂ < (1 − σ)·U₂/(tan 80° +
@@ -484,8 +490,10 @@ Chaque étape est un commit de `feat/radial-channel`.
     cette roue : σ est uniforme en hauteur.
   - Au point nominal en compressible, le calcul avec Wiesner converge, sans point au
     plancher (il finit en `FlowReversal` sans glissement).
-  - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge en ~270
-    itérations dans les trois cas.
+  - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge dans les trois
+    cas : en ~270 itérations avant la relaxation de #30, en 151 à 153 aujourd'hui avec
+    les options par défaut (149 à 151 sans les termes du gradient méridien). Au point
+    nominal en compressible avec Wiesner : 137 itérations.
 - **3e vérification :**
   - Stations obliques en radial : erreur bornée et documentée (§ 1), avertissement
     sous cos(φ + γ) = 0,9.
