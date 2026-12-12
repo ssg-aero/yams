@@ -849,6 +849,60 @@ TEST_CASE("meridionalapi.local_relaxation")
     CHECK_THROWS_AS(yams::station_relaxation(gi, i), yams::SolverDivergence);
     gi.RF_local = false;
     CHECK(yams::station_relaxation(gi, i) == gi.RF);
+    gi.RF_local = true;
+
+    // inside a blade row whose flow angle is imposed: A^2 times the mean of
+    // cos^2(beta) over the station
+    gi.g = fine.solver_case.gi->g;
+    double c2 = 0.;
+    for (size_t j = 0; j < nj; j++)
+        c2 += std::cos(gf(i, j).bet) * std::cos(gf(i, j).bet) / nj;
+    gi.RF_Mm2_max = 0.6;
+    CHECK(yams::station_relaxation(gi, i, true) == doctest::Approx(1. / (1. + (1. - Mm2) * c2 * A * A / B)));
+}
+
+TEST_CASE("meridionalapi.station_curvature_spacing")
+{
+    // The geometric mean of the distances to the neighbouring stations, the
+    // smallest along the stream lines; the one distance at the ends
+    yams::MeridionalGrid<double> g(4, 2);
+    const std::array<std::array<double, 2>, 4> m{{{0., 0.}, {1., 1.}, {1.1, 1.2}, {3., 3.}}};
+    for (size_t i = 0; i < 4; i++)
+        for (size_t j = 0; j < 2; j++)
+            g(i, j).m = m[i][j];
+    CHECK(yams::station_curvature_spacing(g, 0) == doctest::Approx(1.));
+    CHECK(yams::station_curvature_spacing(g, 1) == doctest::Approx(std::sqrt(1. * 0.1)));
+    CHECK(yams::station_curvature_spacing(g, 2) == doctest::Approx(std::sqrt(0.1 * 1.9)));
+    CHECK(yams::station_curvature_spacing(g, 3) == doctest::Approx(1.8));
+    // the smaller distance alone for station_min_spacing
+    CHECK(yams::station_min_spacing(g, 1) == doctest::Approx(0.1));
+    // touching stations: no spacing
+    g(2, 0).m = 1.;
+    CHECK(yams::station_curvature_spacing(g, 1) == 0.);
+}
+
+TEST_CASE("meridionalapi.propeller_stations")
+{
+    // Turbo Blade Forge's propeller, angles in yams' sign: a thin blade (0.013 m
+    // at the tip for a span of 0.4 m) whose close stations, at a flow angle of
+    // 57 to 83 deg, took Wilkinson's factor at their smallest spacing: 2415
+    // iterations at 15 stations, not converged in 3000 at 31 (9379) nor in 12000
+    // at 61. The blade's stations see the curvature cos^2(beta) times less (the
+    // main gain), its edges the geometric mean of their spacings: about 400, 1400
+    // and 5800, beyond the case's max_geom of 3000 at 61 stations (take at least
+    // 6000 there).
+    for (auto [n, max_it] : {std::pair{15, 600}, std::pair{31, 2000}, std::pair{61, 7000}})
+    {
+        CAPTURE(n);
+        auto pb = yams::tests::propeller_problem_yams_sign();
+        pb.options.n_stations = size_t(n);
+        pb.options.max_geom = 8000;
+        const auto res = yams::api::solve(pb);
+        CAPTURE(res.divergence);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        CHECK(res.iterations < size_t(max_it));
+        CHECK(res.mass_flow_error < 1e-3);
+    }
 }
 
 TEST_CASE("meridionalapi.local_relaxation_incompressible")
@@ -1080,13 +1134,17 @@ TEST_CASE("meridionalapi.rotor37")
     CHECK(res.sonic_points == 0);
     CHECK(res.solver_case.gi->curvature == CurvatureMethod::Blended);
     CHECK(res.solver_case.gi->RF_B == doctest::Approx(9.6));
-    // 143 iterations with clang on arm64
-    CHECK(res.iterations < 160);
+    // 110 iterations with clang on arm64 (143 before the blade rows' relaxation
+    // took their flow angle into account)
+    CHECK(res.iterations < 125);
 
     pb.options.curvature = CurvatureMethod::DoubleDifferentiation;
     const auto dd = yams::api::solve(pb);
     REQUIRE(dd.status == yams::api::Status::Converged);
-    CHECK(res.iterations < 1.25 * dd.iterations);
+    // 84 iterations: where the relaxation sets the pace, the iterations go as the
+    // inverse of the relaxation constant, 12 for the double differentiation
+    // against 9.6, a ratio of 1.25 to begin with
+    CHECK(res.iterations < 1.35 * dd.iterations);
     const auto &g = *res.solver_case.gi->g, &gd = *dd.solver_case.gi->g;
     CHECK(zigzag(g) < zigzag(gd) / 3);
     // the same flow at the outlet
@@ -1594,19 +1652,61 @@ TEST_CASE("meridionalapi.wiesner_by_hand")
 TEST_CASE("meridionalapi.wiesner_warning")
 {
     // A rotor in a channel that rises a little: r1 / r2 = 0.98, Wiesner's slip
-    // outside the impellers it was fitted on, warned
+    // outside the impellers it was fitted on, warned. Run to convergence: the
+    // slip's angle depends on the trailing edge's Vm, which diverged before it
+    // was held for each iteration (SolverCase::slip_vm).
     auto pb = annulus_rotor();
     pb.hub = straight(0., 0.5, 1., 0.6);
     pb.shroud = straight(0., 1.0, 1., 1.1);
     pb.inlet_station = yams::api::Station{.hub = 0., .shroud = 0.};
     pb.rows[0].slip = yams::api::Slip{};
-    pb.options.max_geom = 5;
+    // (only Wiesner's warning is counted: whether the stations are crossed under
+    // 0.9 depends on how they are spread)
+    auto wiesner = [](const yams::api::Result &r)
+    { return std::ranges::count_if(r.warnings, [](const std::string &w) { return w.find("Wiesner") != std::string::npos; }); };
     const auto res = yams::api::solve(pb);
-    REQUIRE(res.warnings.size() == 1);
-    CHECK(res.warnings[0].find("Wiesner") != std::string::npos);
+    CAPTURE(res.divergence);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(wiesner(res) == 1);
     // a given factor: no warning
     pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
-    CHECK(yams::api::solve(pb).warnings.empty());
+    const auto given = yams::api::solve(pb);
+    REQUIRE(given.status == yams::api::Status::Converged);
+    CHECK(wiesner(given) == 0);
+}
+
+TEST_CASE("meridionalapi.slip_axial_rotor")
+{
+    // An axial rotor with a slip factor given, its hub rising, its casing flat or
+    // rising: they diverged with the slip's trailing edge Vm read live (it moved
+    // with that station's own mass flow balance), and with the old relaxation at a
+    // relaxation constant of 12. Converged, with less work for less slip.
+    for (double sigma : {0.95, 0.9})
+        for (bool casing_up : {false, true})
+        {
+            CAPTURE(sigma);
+            CAPTURE(casing_up);
+            auto pb = annulus_rotor();
+            pb.hub = straight(0., 0.5, 1., 0.6);
+            if (casing_up)
+                pb.shroud = straight(0., 1.0, 1., 1.1);
+            const auto none = yams::api::solve(pb);
+            REQUIRE(none.status == yams::api::Status::Converged);
+            pb.rows[0].slip = yams::api::Slip{[sigma](double) { return sigma; }};
+            for (double b : {9.6, 12.})
+            {
+                CAPTURE(b);
+                pb.options.relax_constant = b;
+                const auto res = yams::api::solve(pb);
+                CAPTURE(res.divergence);
+                REQUIRE(res.status == yams::api::Status::Converged);
+                CHECK(res.iterations < 500u);
+                const auto &g = *res.solver_case.gi->g, &gn = *none.solver_case.gi->g;
+                const size_t te = res.rows[0].i_te, jm = g.nCols() / 2;
+                CHECK(g(te, jm).Vu < gn(none.rows[0].i_te, jm).Vu);
+                CHECK(g(te, jm).Vu > 0.);
+            }
+        }
 }
 
 TEST_CASE("meridionalapi.centrifugal_refinement")

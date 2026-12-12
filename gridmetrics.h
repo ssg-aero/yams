@@ -35,7 +35,10 @@ namespace yams
     }
 
     /// Smallest distance from station i to its neighbouring stations, along any
-    /// stream line (from the abscissas m of compute_abscissas).
+    /// stream line (from the abscissas m of compute_abscissas). The solver no longer
+    /// uses it (Wilkinson's factor takes station_curvature_spacing): kept to
+    /// describe a grid, the old measure of Result::station_spacing, smaller at a
+    /// station between a fine and a coarse block.
     template <typename T>
     inline T station_min_spacing(const MeridionalGrid<T> &g, size_t i)
     {
@@ -49,6 +52,31 @@ namespace yams
                 dm = std::min(dm, g(i + 1, j).m - g(i, j).m);
         }
         return dm;
+    }
+
+    /// Spacing of station i as its stream lines' curvature sees it: the smallest,
+    /// over the stream lines, of the geometric mean sqrt(dm- dm+) of the distances
+    /// to the stations before and after it (the one distance at the first and the
+    /// last station), from the abscissas m of compute_abscissas. The curvature, a
+    /// second derivative along the stream line, turns a station's error in
+    /// position into an error of about 1 / (dm- dm+) times it: where a close
+    /// station meets a distant one (a blade edge between a fine block and a coarse
+    /// one), this is the geometric mean, not the smaller distance.
+    /// 0 when the station touches a neighbour on a stream line.
+    template <typename T>
+    inline T station_curvature_spacing(const MeridionalGrid<T> &g, size_t i)
+    {
+        const size_t ni = g.nRows(), nj = g.nCols();
+        if (ni < 2)
+            return std::numeric_limits<T>::max();
+        T d2 = std::numeric_limits<T>::max();
+        for (size_t j = 0; j < nj; j++)
+        {
+            const T before = i > 0 ? g(i, j).m - g(i - 1, j).m : g(i + 1, j).m - g(i, j).m;
+            const T after = i + 1 < ni ? g(i + 1, j).m - g(i, j).m : before;
+            d2 = std::min(d2, before * after);
+        }
+        return std::sqrt(std::max(d2, T{}));
     }
 
 

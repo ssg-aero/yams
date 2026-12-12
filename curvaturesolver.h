@@ -368,7 +368,10 @@ namespace yams
                 }
                 g(i, j).bet = g(i, j).k + dev; 
                 // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
-                // with the Vm2 of the previous iteration (exact at convergence), its
+                // with the Vm2 of the previous iteration (exact at convergence), held
+                // for the whole iteration (SolverCase::slip_vm): read live, it moved
+                // with the trailing edge's own mass flow balance, and the slip's
+                // angle at that station chased the Vm it was solving for. Its
                 // deviation from k2 taken through the row as the deviation above (the
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
@@ -376,10 +379,12 @@ namespace yams
                 if (bld && bld->slip)
                 {
                     const auto &te = g(i2, j);
-                    if (te.Vm > 0.)
+                    const auto &held = solver_case.slip_vm;
+                    const T vm2 = size_t(iB) < held.size() && size_t(j) < held[iB].size() ? held[iB][j] : te.Vm;
+                    if (vm2 > 0.)
                     {
                         const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
-                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / te.Vm));
+                        const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
                         g(i, j).bet += w * (bet2 - te.k);
                     }
                 }
@@ -601,19 +606,25 @@ namespace yams
     /// Relaxation of the stream lines' relocation at station i: Wilkinson's
     /// optimum factor (Proc. IMechE 184 Pt 3G, 1969), in Hearsey's axisymmetric
     /// form (AD-A009 273, 1975),
-    ///     1 / (1 + (1 - Mm^2) A^2 / B),
+    ///     1 / (1 + (1 - Mm^2) c A^2 / B),
     /// A the aspect ratio of the grid at the station, its span over its spacing
-    /// (station_min_spacing: the smallest to a neighbouring station along any
-    /// stream line, so one place where two stations come close slows the whole
-    /// station), Mm^2 the mean over the station of its meridional Mach number
-    /// squared, limited to RF_Mm2_max and 0 for a constant density, B = RF_B.
+    /// (station_curvature_spacing: the geometric mean of the distances to the
+    /// neighbouring stations, the smallest along the stream lines, so one place
+    /// where two stations come close slows the whole station), Mm^2 the mean over
+    /// the station of its meridional Mach number squared, limited to RF_Mm2_max
+    /// and 0 for a constant density, B = RF_B.
+    /// c is 1, or with blade_angle (a station inside a blade row whose flow angle
+    /// beta is imposed: eq_bet) the mean over the station of cos^2(beta). There,
+    /// with Wu = Vm tan(beta), the radial equilibrium holds W^2 = Vm^2 / cos^2(beta):
+    /// a curvature error moves Vm cos^2(beta) times as much as in a free flow
+    /// (a propeller's blade at 80 deg: 0.03 times).
     /// The correction of a stream line overshoots the more the stations are close
     /// compared with the span: a fixed factor that suits a coarse grid makes a
     /// fine one diverge. gi.RF when not RF_local.
     /// @throw std::invalid_argument unless RF_B > 0 and 0 <= RF_Mm2_max < 1
     /// @throw SolverDivergence if the station touches a neighbour (no spacing)
     template <typename T>
-    T station_relaxation(const GridInfo<T> &gi, size_t i)
+    T station_relaxation(const GridInfo<T> &gi, size_t i, bool blade_angle = false)
     {
         if (!gi.RF_local)
             return gi.RF;
@@ -636,8 +647,17 @@ namespace yams
             // not finite (no flow yet): none, the smallest factor
             Mm2 = std::isfinite(Mm2) ? std::clamp(Mm2 / nj, T{0}, gi.RF_Mm2_max) : T{0};
         }
-        const T A = span / station_min_spacing(g, i);
-        const T RF = 1. / (1. + (1. - Mm2) * A * A / gi.RF_B);
+        const T A = span / station_curvature_spacing(g, i);
+        T c = 1.;
+        if (blade_angle)
+        {
+            c = 0.;
+            for (size_t j = 0; j < nj; j++)
+                c += std::cos(g(i, j).bet) * std::cos(g(i, j).bet);
+            // not finite (no flow angle yet): none, the smallest factor
+            c = std::isfinite(c) ? std::clamp(c / nj, T{0}, T{1}) : T{1};
+        }
+        const T RF = 1. / (1. + (1. - Mm2) * c * A * A / gi.RF_B);
         // no spacing: the factor would be 0, and a fixed one the largest where the
         // smallest is needed
         if (!(RF > 0.))
@@ -687,7 +707,16 @@ namespace yams
         auto f_Q = gbs::interpolate(q, u, f_X.degree());
 
         auto span_geom_residual = 0.;
-        auto RF = station_relaxation(gi, static_cast<size_t>(i));
+        // a station inside a blade row whose flow angle is imposed (eq_bet: past the
+        // leading edge in DIRECT mode or with an imposed exit angle)
+        bool blade_angle = false;
+        if (const int iB = g(i, 0).iB; iB >= 0 && size_t(iB) < solver_case.bld_info_lst.size())
+        {
+            const auto &bld = solver_case.bld_info_lst[iB];
+            blade_angle = i > bld.i1 && i <= bld.i2 &&
+                          (bld.mode == MeridionalBladeMode::DIRECT || bld.mode == MeridionalBladeMode::DESIGN_BETA_OUT);
+        }
+        auto RF = station_relaxation(gi, static_cast<size_t>(i), blade_angle);
         auto tol_f = gi.tol_newtow_mf_f;
         auto tol_u = gi.tol_newtow_mf_u;
 
@@ -1017,6 +1046,12 @@ namespace yams
           // on the grid of the last complete iteration. Any other exception is an
           // error and goes up to the caller.
           relocating = false;
+          // the slip's trailing edge Vm, held for the iteration
+          solver_case.slip_vm.assign(solver_case.bld_info_lst.size(), {});
+          for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
+              if (const auto &bld = solver_case.bld_info_lst[b]; bld.slip)
+                  for (size_t j = 0; j < nj; j++)
+                      solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
           try
           {
             // integrate radial eq equation and update gas properties
