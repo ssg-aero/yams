@@ -2251,3 +2251,71 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
     for (const auto &w : on.warnings)
         CHECK(w.find("run again without them") == std::string::npos);
 }
+
+TEST_CASE("meridionalapi.meridional_gradient_auto_rerun_callback")
+{
+    // The rerun of meridional_gradient_auto_rerun, said by solve's Rerun callback:
+    // once, between the first run's last Progress call and the second run's first,
+    // with the first run's iterations, its divergence and the second run's max_geom.
+    using yams::api::RerunInfo;
+    auto pb = propeller_hub_cone(0.07, 51);
+    pb.options.max_geom = 400;
+    std::vector<size_t> its; // Progress's iterations; 0 marks on_rerun
+    std::vector<RerunInfo> reruns;
+    const auto res = yams::api::solve(
+        pb, [&its](size_t it, double, double) { its.push_back(it); return true; },
+        [&its, &reruns](const RerunInfo &r) { its.push_back(0); reruns.push_back(r); });
+    CAPTURE(res.divergence);
+    CHECK(res.status == yams::api::Status::NotConverged);
+    REQUIRE(reruns.size() == 1u);
+    const auto &r = reruns[0];
+    CHECK(r.first_status == yams::api::Status::Diverged);
+    CHECK_FALSE(r.divergence.empty());
+    CHECK(r.max_iterations == 400u);
+    CHECK(res.warnings[0].find(r.divergence) != std::string::npos);
+    // n_first is the number of Progress calls before the rerun, the last one's
+    // iteration, and the second run starts at n_first + 1
+    const auto mark = std::ranges::find(its, 0u);
+    REQUIRE(mark != its.end());
+    const auto n_before = static_cast<size_t>(mark - its.begin());
+    CHECK(r.first_iterations == n_before);
+    REQUIRE(n_before > 0u);
+    CHECK(its[n_before - 1] == r.first_iterations);
+    REQUIRE(its.size() > n_before + 1);
+    CHECK(its[n_before + 1] == r.first_iterations + 1);
+    // the second run has its own iterations, Progress's minus first_iterations
+    CHECK(its.back() - r.first_iterations == res.iterations);
+    CHECK(its.size() == n_before + 1 + res.iterations);
+
+    // Progress cancels the second run as the first one
+    const auto cancelled = yams::api::solve(
+        pb, [&r](size_t it, double, double) { return it < r.first_iterations + 10; }, {});
+    CHECK(cancelled.status == yams::api::Status::Cancelled);
+    CHECK_FALSE(cancelled.solver_case.use_meridional_grad);
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_not_called")
+{
+    // Never called without a rerun: Auto converging with the terms (the oblique
+    // diffuser), On diverging, Off.
+    size_t n = 0;
+    const yams::api::Rerun count = [&n](const yams::api::RerunInfo &) { ++n; };
+    const yams::api::Progress go = [](size_t, double, double) { return true; };
+
+    const auto auto_ok = yams::api::solve(oblique_diffuser(0.2, 21), go, count);
+    CHECK(auto_ok.status == yams::api::Status::Converged);
+    CHECK(auto_ok.solver_case.use_meridional_grad);
+    CHECK(n == 0u);
+
+    auto pb = propeller_hub_cone(0.07, 51);
+    pb.options.max_geom = 400;
+    pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
+    const auto on = yams::api::solve(pb, go, count);
+    CHECK(on.status == yams::api::Status::Diverged);
+    CHECK(n == 0u);
+
+    pb.options.meridional_gradient = yams::api::MeridionalGradient::Off;
+    const auto off = yams::api::solve(pb, go, count);
+    CHECK(off.status == yams::api::Status::NotConverged);
+    CHECK(n == 0u);
+}

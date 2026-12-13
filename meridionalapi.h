@@ -423,11 +423,36 @@ namespace yams::api
     };
 
     /// Progress callback (iteration, residual max, residual mean); return false to
-    /// cancel. The iteration counts on through a run again without the meridional
-    /// gradient's terms (MeridionalGradient::Auto): the second run's first is the
-    /// first run's last plus one, so a progress bar does not go back, and can go
-    /// past Options::max_geom (each run has max_geom iterations at most).
+    /// cancel, in either run. The iteration counts on through a run again without
+    /// the meridional gradient's terms (MeridionalGradient::Auto): the second run's
+    /// first is the first run's last plus one, so a progress bar does not go back,
+    /// and can go past Options::max_geom (each run has max_geom iterations at most).
+    /// To show the second run as such, give solve a Rerun callback too: it says when
+    /// the second run starts, and from which iteration (RerunInfo).
     using Progress = std::function<bool(size_t, double, double)>;
+
+    /// Why and from where MeridionalGradient::Auto runs a problem again without the
+    /// meridional gradient's terms (Rerun).
+    struct RerunInfo
+    {
+        /// iterations of the first run, the number of Progress calls before the
+        /// second run: the second run's own iteration is Progress's minus this one
+        size_t first_iterations{};
+        Status first_status{Status::Diverged}; ///< the first run's: Diverged
+        /// why the first run diverged, as Result::divergence says it, or
+        /// "values not finite"
+        std::string divergence;
+        size_t max_iterations{}; ///< the second run's Options::max_geom
+    };
+
+    /// Called once, just before MeridionalGradient::Auto runs a problem again
+    /// without the meridional gradient's terms, after the first run's last Progress
+    /// call and before the second run's first one, from the same thread; never
+    /// called otherwise (On, Off, or Auto without a divergence). A progress bar
+    /// starts over from there: value Progress's iteration - first_iterations, out of
+    /// max_iterations, with a label such as "run again without the meridional
+    /// gradient's terms". Cancel the second run with Progress.
+    using Rerun = std::function<void(const RerunInfo &)>;
 
     namespace detail
     {
@@ -1400,8 +1425,25 @@ namespace yams::api
      *
      * Blocking: run it in a worker thread from a GUI. The progress callback is called
      * from the calling thread after each stream lines relocation.
+     *
+     * With MeridionalGradient::Auto, a run diverging with the meridional gradient's
+     * terms is run again without them (Result::warnings[0]). Progress's iteration
+     * counts on through both runs; on_rerun is called once in between, so a
+     * progress bar can start over and say why:
+     * @code
+     * size_t base = 0, total = pb.options.max_geom;
+     * auto res = yams::api::solve(pb,
+     *     [&](size_t it, double r_max, double) { bar.set(it - base, total); return !stop; },
+     *     [&](const yams::api::RerunInfo &r) {
+     *         base = r.first_iterations; total = r.max_iterations;
+     *         bar.set_label("diverged (" + r.divergence + "): run again without the meridional gradient's terms");
+     *     });
+     * @endcode
+     *
+     * @param progress called after each iteration, return false to cancel
+     * @param on_rerun called once before Auto's second run, never without one
      */
-    inline Result solve(const Problem &pb, const Progress &progress = {})
+    inline Result solve(const Problem &pb, const Progress &progress = {}, const Rerun &on_rerun = {})
     {
         Result res;
         res.solver_case = make_case(pb, &res.rows);
@@ -1430,11 +1472,14 @@ namespace yams::api
                 Progress shifted;
                 if (progress)
                     shifted = [&progress, n_first](size_t it, double r_max, double r_moy) { return progress(n_first + it, r_max, r_moy); };
-                auto rerun = solve(off, shifted);
+                const std::string why = sc.divergence.empty() ? "values not finite" : sc.divergence;
+                if (on_rerun)
+                    on_rerun(RerunInfo{n_first, Status::Diverged, why, off.options.max_geom});
+                auto rerun = solve(off, shifted); // Off: no other rerun
                 rerun.warnings.insert(rerun.warnings.begin(),
                                       std::format("diverged with the meridional gradient's terms (Options::meridional_gradient Auto) "
                                                   "after {} iterations ({}): run again without them, this result is without them",
-                                                  sc.log.delta_pos_max.size(), sc.divergence.empty() ? "values not finite" : sc.divergence));
+                                                  n_first, why));
                 return rerun;
             }
         }
