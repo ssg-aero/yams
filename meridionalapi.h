@@ -438,7 +438,9 @@ namespace yams::api
         /// iterations of the first run, the number of Progress calls before the
         /// second run: the second run's own iteration is Progress's minus this one
         size_t first_iterations{};
-        Status first_status{Status::Diverged}; ///< the first run's: Diverged
+        /// the first run's status: always Diverged (a rerun follows a divergence
+        /// only), kept to say why should another cause come
+        Status first_status{Status::Diverged};
         /// why the first run diverged, as Result::divergence says it, or
         /// "values not finite"
         std::string divergence;
@@ -451,7 +453,8 @@ namespace yams::api
     /// called otherwise (On, Off, or Auto without a divergence). A progress bar
     /// starts over from there: value Progress's iteration - first_iterations, out of
     /// max_iterations, with a label such as "run again without the meridional
-    /// gradient's terms". Cancel the second run with Progress.
+    /// gradient's terms". Cancel the second run with Progress. An exception thrown
+    /// by the callback goes up to solve's caller, without the second run.
     using Rerun = std::function<void(const RerunInfo &)>;
 
     namespace detail
@@ -1441,7 +1444,8 @@ namespace yams::api
      * @endcode
      *
      * @param progress called after each iteration, return false to cancel
-     * @param on_rerun called once before Auto's second run, never without one
+     * @param on_rerun called once before Auto's second run, never without one; an
+     *        exception it throws goes up to the caller, without the second run
      */
     inline Result solve(const Problem &pb, const Progress &progress = {}, const Rerun &on_rerun = {})
     {
@@ -1449,8 +1453,15 @@ namespace yams::api
         res.solver_case = make_case(pb, &res.rows);
         auto &sc = res.solver_case;
         res.station_spacing = station_spacing(sc);
-        if (progress)
-            sc.on_iteration = [&progress](size_t it, double r_max, double r_moy) { return progress(it, r_max, r_moy); };
+        // the Progress calls of this run, a rerun's first iteration being the next:
+        // the log can have one more residual, that of a relocation which crossed a
+        // station under min_crossing_cos (the solver stops before its count)
+        size_t n_calls = 0;
+        sc.on_iteration = [&progress, &n_calls](size_t it, double r_max, double r_moy)
+        {
+            ++n_calls;
+            return !progress || progress(it, r_max, r_moy);
+        };
 
         curvature_solver(sc);
         sc.on_iteration = nullptr; // do not keep a reference to the callback
@@ -1468,7 +1479,7 @@ namespace yams::api
                 auto off = pb;
                 off.options.meridional_gradient = MeridionalGradient::Off;
                 // the progress goes on from the first run's iterations
-                const size_t n_first = sc.log.delta_pos_max.size();
+                const size_t n_first = n_calls;
                 Progress shifted;
                 if (progress)
                     shifted = [&progress, n_first](size_t it, double r_max, double r_moy) { return progress(n_first + it, r_max, r_moy); };

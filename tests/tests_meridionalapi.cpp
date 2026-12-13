@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -2318,4 +2319,33 @@ TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_not_called")
     const auto off = yams::api::solve(pb, go, count);
     CHECK(off.status == yams::api::Status::NotConverged);
     CHECK(n == 0u);
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_crossing")
+{
+    // A first run stopped by the stations' crossing check (min_crossing_cos 0.65,
+    // hub cone from 0.05, 51 stations: station 29 after 274 iterations). That
+    // relocation's residual is logged without a Progress call: first_iterations
+    // counts the Progress calls, so the rerun's iterations follow without a gap.
+    auto pb = propeller_hub_cone(0.05, 51);
+    pb.options.max_geom = 300;
+    pb.options.min_crossing_cos = 0.65;
+    std::vector<size_t> its; // 0 marks on_rerun
+    std::vector<yams::api::RerunInfo> reruns;
+    const auto res = yams::api::solve(
+        pb, [&its](size_t it, double, double) { its.push_back(it); return true; },
+        [&its, &reruns](const yams::api::RerunInfo &r) { its.push_back(0); reruns.push_back(r); });
+    REQUIRE(reruns.size() == 1u);
+    const auto &r = reruns[0];
+    CAPTURE(r.divergence);
+    CHECK(r.divergence.find("min_crossing_cos") != std::string::npos);
+    const auto n_before = static_cast<size_t>(std::ranges::find(its, 0u) - its.begin());
+    CHECK(r.first_iterations == n_before);
+    REQUIRE(n_before > 0u);
+    for (size_t k = 0; k < n_before; k++)
+        CHECK(its[k] == k + 1);
+    REQUIRE(its.size() > n_before + 1);
+    CHECK(its[n_before + 1] == r.first_iterations + 1);
+    CHECK(its.back() - r.first_iterations == res.iterations);
+    CHECK(res.warnings[0].find(std::format("after {} iterations", n_before)) != std::string::npos);
 }

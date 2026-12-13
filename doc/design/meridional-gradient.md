@@ -180,12 +180,16 @@ directement (Python, `SolverCase`) ne change pas.
     fois, après le dernier `Progress` du premier calcul et avant le premier de la
     relance, du même thread ; jamais en `On`, en `Off`, ni en `Auto` sans
     divergence. `RerunInfo` donne `first_iterations` (n₁, le nombre d'appels de
-    `Progress` avant la relance), `first_status` (`Diverged`), `divergence` (ce que
+    `Progress` avant la relance : `solve` les compte, car un premier calcul arrêté
+    par `min_crossing_cos` a journalisé le résidu de son dernier déplacement sans
+    appeler `Progress`), `first_status` (toujours `Diverged` : une relance ne suit
+    qu'une divergence), `divergence` (ce que
     `Result::divergence` en dit, ou « values not finite ») et `max_iterations` (le
     `max_geom` de la relance). Une barre repart de zéro : valeur
     `it - first_iterations` sur `max_iterations`, avec un libellé tel que
     « relance sans les termes de gradient méridien ». `Progress` qui rend `false`
-    pendant la relance l'annule (`Cancelled`), comme dans le premier calcul.
+    pendant la relance l'annule (`Cancelled`), comme dans le premier calcul. Une
+    exception levée par `on_rerun` remonte à l'appelant de `solve`, sans relance.
     Rien de nouveau dans `Progress` ni dans `Problem` : l'API reste compatible.
   - `On` force les termes et rend une divergence telle quelle ; `Off` les exclut.
     `Result::solver_case.use_meridional_grad` dit si le résultat les a.
