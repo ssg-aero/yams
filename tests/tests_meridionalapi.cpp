@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <stdexcept>
+#include <tuple>
 #include <string>
 #include <vector>
 #include <limits>
@@ -2251,3 +2253,140 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
     for (const auto &w : on.warnings)
         CHECK(w.find("run again without them") == std::string::npos);
 }
+
+TEST_CASE("meridionalapi.meridional_gradient_auto_rerun_callback")
+{
+    // The rerun of meridional_gradient_auto_rerun, said by solve's Rerun callback:
+    // once, between the first run's last Progress call and the second run's first,
+    // with the first run's iterations, its divergence and the second run's max_geom.
+    using yams::api::RerunInfo;
+    auto pb = propeller_hub_cone(0.07, 51);
+    pb.options.max_geom = 400;
+    std::vector<size_t> its; // Progress's iterations; 0 marks on_rerun
+    std::vector<RerunInfo> reruns;
+    const auto res = yams::api::solve(
+        pb, [&its](size_t it, double, double) { its.push_back(it); return true; },
+        [&its, &reruns](const RerunInfo &r) { its.push_back(0); reruns.push_back(r); });
+    CAPTURE(res.divergence);
+    CHECK(res.status == yams::api::Status::NotConverged);
+    REQUIRE(reruns.size() == 1u);
+    const auto &r = reruns[0];
+    CHECK(r.first_status == yams::api::Status::Diverged);
+    CHECK_FALSE(r.divergence.empty());
+    CHECK(r.max_iterations == 400u);
+    CHECK(res.warnings[0].find(r.divergence) != std::string::npos);
+    // n_first is the number of Progress calls before the rerun, the last one's
+    // iteration, and the second run starts at n_first + 1
+    const auto mark = std::ranges::find(its, 0u);
+    REQUIRE(mark != its.end());
+    const auto n_before = static_cast<size_t>(mark - its.begin());
+    CHECK(r.first_iterations == n_before);
+    REQUIRE(n_before > 0u);
+    CHECK(its[n_before - 1] == r.first_iterations);
+    REQUIRE(its.size() > n_before + 1);
+    CHECK(its[n_before + 1] == r.first_iterations + 1);
+    // the second run has its own iterations, Progress's minus first_iterations
+    CHECK(its.back() - r.first_iterations == res.iterations);
+    CHECK(its.size() == n_before + 1 + res.iterations);
+
+    // Progress cancels the second run as the first one
+    const auto cancelled = yams::api::solve(
+        pb, [&r](size_t it, double, double) { return it < r.first_iterations + 10; }, {});
+    CHECK(cancelled.status == yams::api::Status::Cancelled);
+    CHECK_FALSE(cancelled.solver_case.use_meridional_grad);
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_not_called")
+{
+    // Never called without a rerun: Auto converging with the terms (the oblique
+    // diffuser), On diverging, Off.
+    size_t n = 0;
+    const yams::api::Rerun count = [&n](const yams::api::RerunInfo &) { ++n; };
+    const yams::api::Progress go = [](size_t, double, double) { return true; };
+
+    const auto auto_ok = yams::api::solve(oblique_diffuser(0.2, 21), go, count);
+    CHECK(auto_ok.status == yams::api::Status::Converged);
+    CHECK(auto_ok.solver_case.use_meridional_grad);
+    CHECK(n == 0u);
+
+    auto pb = propeller_hub_cone(0.07, 51);
+    pb.options.max_geom = 400;
+    pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
+    const auto on = yams::api::solve(pb, go, count);
+    CHECK(on.status == yams::api::Status::Diverged);
+    CHECK(n == 0u);
+
+    pb.options.meridional_gradient = yams::api::MeridionalGradient::Off;
+    const auto off = yams::api::solve(pb, go, count);
+    CHECK(off.status == yams::api::Status::NotConverged);
+    CHECK(n == 0u);
+}
+
+namespace
+{
+    // The annulus rotor on a hub tilted by dr, at ns stations relaxed alike
+    // (local_relaxation off), the terms taken in Auto (warn_crossing_cos raised
+    // over the tilt's cos): with min_crossing_cos close to 1, the first stream
+    // lines' relocations cross a station under it, in Auto as in Off.
+    yams::api::Problem annulus_crossing(double dr, size_t ns, double min_crossing_cos)
+    {
+        auto pb = annulus_rotor();
+        pb.hub = straight(0., 0.5, 1., 0.5 + dr);
+        pb.options.n_stations = ns;
+        pb.options.local_relaxation = false;
+        pb.options.warn_crossing_cos = 0.99999;
+        pb.options.min_crossing_cos = min_crossing_cos;
+        pb.options.max_geom = 60;
+        return pb;
+    }
+
+    // Auto's first run stopped by the stations' crossing check, the rerun
+    // cancelled by Progress at its first iteration: the first run's last
+    // relocation logs a residual without a Progress call, first_iterations counts
+    // the calls, and the rerun's iterations follow without a gap.
+    void check_rerun_after_crossing(const yams::api::Problem &pb)
+    {
+        std::vector<size_t> its; // 0 marks on_rerun
+        std::vector<yams::api::RerunInfo> reruns;
+        const auto res = yams::api::solve(
+            pb,
+            [&its, &reruns](size_t it, double, double)
+            {
+                its.push_back(it);
+                return reruns.empty(); // cancels the rerun at its first iteration
+            },
+            [&its, &reruns](const yams::api::RerunInfo &r) { its.push_back(0); reruns.push_back(r); });
+        REQUIRE(reruns.size() == 1u);
+        const auto &r = reruns[0];
+        CAPTURE(r.divergence);
+        CHECK(r.divergence.find("min_crossing_cos") != std::string::npos);
+        const auto n_before = static_cast<size_t>(std::ranges::find(its, 0u) - its.begin());
+        CHECK(r.first_iterations == n_before);
+        REQUIRE(n_before > 0u);
+        for (size_t k = 0; k < n_before; k++)
+            CHECK(its[k] == k + 1);
+        REQUIRE(its.size() == n_before + 2);
+        CHECK(its.back() == r.first_iterations + 1);
+        CHECK(res.status == yams::api::Status::Cancelled);
+        CHECK_FALSE(res.solver_case.use_meridional_grad);
+        CHECK(its.back() - r.first_iterations == res.iterations);
+        CHECK(res.warnings[0].find(std::format("after {} iterations", n_before)) != std::string::npos);
+    }
+}
+
+TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_crossing")
+{
+    // The crossing check stops Auto's first run in its first iterations (under 10),
+    // far from where rounding could move it: checked on 100 neighbouring tilts
+    // (0.005 to 0.05), station counts (71 to 121) and thresholds (0.9 to 0.99),
+    // built with -O0 and -ffp-contract=off too. Three of them here.
+    for (auto [dr, ns, mc] : {std::tuple{0.01, size_t{81}, 0.95}, std::tuple{0.02, size_t{101}, 0.97},
+                              std::tuple{0.005, size_t{121}, 0.99}})
+    {
+        CAPTURE(dr);
+        CAPTURE(ns);
+        CAPTURE(mc);
+        check_rerun_after_crossing(annulus_crossing(dr, ns, mc));
+    }
+}
+
