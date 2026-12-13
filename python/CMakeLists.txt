@@ -24,7 +24,7 @@ target_link_libraries(
         ${PROJECT_NAME} PRIVATE 
         ${VTK_LIBRARIES}
         TBB::tbb 
-        gbs-render
+        GBS::render
         Eigen3::Eigen
         libIGES::iges
 )

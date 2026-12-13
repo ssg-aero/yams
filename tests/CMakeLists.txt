@@ -34,7 +34,7 @@ foreach(file_name ${SRC_LIST})
     target_link_libraries(${exe_name}
         doctest::doctest
         ${VTK_LIBRARIES}
-        gbs-render
+        GBS::render
         iges
         TBB::tbb
         Eigen3::Eigen
@@ -59,8 +59,8 @@ foreach(file_name ${SRC_LIST})
         target_compile_options(${exe_name} PRIVATE ${VECTORIZATION_FLAGS})
     endif()
 
+    # not installed: the tests run from the build tree
     add_test(NAME ${exe_name} COMMAND ${exe_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    install(TARGETS ${exe_name})
 endforeach()
 
 # The MSVC options filter of cmake/MsvcImportedOptions.cmake, on any platform

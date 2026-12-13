@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.17.0)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-project(yams LANGUAGES C CXX)
+project(yams VERSION 0.2.0 LANGUAGES CXX)
 
 #
 # c++ conf
@@ -40,8 +40,6 @@ file(TO_CMAKE_PATH ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR} lib_dir)
 file(TO_CMAKE_PATH ${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR} bin_dir)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR})
-include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/gbs)
-include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/gbs/inc)
 link_directories(${lib_dir})
 link_directories(${bin_dir})
 
@@ -54,6 +52,11 @@ find_package (Eigen3 REQUIRED NO_MODULE)
 # libIGES
 # include_directories(${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/iges/)
 find_package(libIGES REQUIRED)
+# gbs, by its CMake package: GBS::gbs (its headers, with Eigen, Boost and TBB),
+# the only dependency of yams::api, and GBS::render (gbs-render, with VTK), for
+# the executable, the Python module and the tests. Its include directories come
+# with these targets.
+find_package(GBS 0.7 CONFIG REQUIRED)
 #
 # xtensors
 #
@@ -124,7 +127,7 @@ target_link_libraries(
     # xtensor 
     # xtensor::optimize 
     # xtensor::use_xsimd
-    gbs-render
+    GBS::render
     iges
     TBB::tbb
     Eigen3::Eigen
@@ -135,4 +138,76 @@ vtk_module_autoinit(
     TARGETS yams
     MODULES ${VTK_LIBRARIES}
 )
-install(TARGETS yams)
+# the demonstration executable: not in the packages (the recipes turn it off)
+option(YAMS_INSTALL_DEMO "Install the yams demonstration executable" ON)
+if(YAMS_INSTALL_DEMO)
+    install(TARGETS yams)
+endif()
+
+#
+# yams::api, the header-only solver core (meridionalapi.h, no VTK), for C++
+# applications such as Turbo Blade Forge:
+#   find_package(yams 0.2 CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE yams::api)
+#   #include <meridionalapi.h>
+# The headers keep their flat names (#include <curvaturesolver.h>): they are
+# installed in their own include/yams directory, which only yams::api exposes.
+# It links GBS::gbs only: neither VTK nor gbs-render, so none of the MSVC
+# options of the VTK targets (cmake/MsvcImportedOptions.cmake) reaches its
+# users.
+#
+include(CMakePackageConfigHelpers)
+
+add_library(yams_api INTERFACE)
+add_library(yams::api ALIAS yams_api)
+set_target_properties(yams_api PROPERTIES EXPORT_NAME api)
+target_include_directories(yams_api INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/yams>
+)
+target_compile_features(yams_api INTERFACE cxx_std_23)
+target_link_libraries(yams_api INTERFACE GBS::gbs)
+
+# meridionalapi.h and the headers it includes, and no other: the VTK ones
+# (gridreader.h, plots.h, ...) and the experimental ones are not part of
+# yams::api. A header added to meridionalapi.h's includes must be added here:
+# the consumer test of the conda-forge recipe compiles meridionalapi.h from the
+# installed headers only.
+set(YAMS_API_HEADERS
+    correlationscax.h
+    curvaturemethod.h
+    curvaturesolver.h
+    datastorage.h
+    diffop.h
+    eqcurvaturesolver.h
+    gridmetrics.h
+    meridionalapi.h
+    meridionalsolvercase.h
+    meshtools.h
+    parallel.h
+)
+
+option(YAMS_INSTALL_DEV "Install yams::api: its headers and the CMake package" ON)
+if(YAMS_INSTALL_DEV)
+    install(FILES ${YAMS_API_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yams)
+    install(FILES gas/gasModel.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yams/gas)
+    install(TARGETS yams_api EXPORT yamsTargets)
+    set(YAMS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/yams)
+    install(EXPORT yamsTargets NAMESPACE yams:: DESTINATION ${YAMS_CMAKE_DIR})
+    configure_package_config_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/yamsConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/yamsConfig.cmake
+        INSTALL_DESTINATION ${YAMS_CMAKE_DIR}
+    )
+    # 0.x: a minor version may change the API
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/yamsConfigVersion.cmake
+        COMPATIBILITY SameMinorVersion
+        ARCH_INDEPENDENT
+    )
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/yamsConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/yamsConfigVersion.cmake
+        DESTINATION ${YAMS_CMAKE_DIR}
+    )
+endif()
