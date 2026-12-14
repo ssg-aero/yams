@@ -178,6 +178,30 @@ def test_rotor_direct(rotor_direct_case):
     assert work == approx(REF_ROTOR_WORK, rel=REL)
 
 
+def test_on_iteration_returning_none(channel_case):
+    """A progress callback returning None (a plain function) lets the run go on;
+    False stops it."""
+    solver_case = channel_case
+    solver_case.max_geom = 5
+    calls = []
+    solver_case.on_iteration = lambda it, r_max, r_moy: calls.append(it)
+    yams.curvature_solver(solver_case)
+    assert not solver_case.cancelled
+    assert calls == [1, 2, 3, 4, 5]
+
+    calls.clear()
+    solver_case.on_iteration = lambda it, r_max, r_moy: calls.append(it) or it < 2
+    yams.curvature_solver(solver_case)
+    assert solver_case.cancelled
+    assert calls == [1, 2]
+
+    # None removes the callback
+    solver_case.on_iteration = None
+    assert solver_case.on_iteration is None
+    yams.curvature_solver(solver_case)
+    assert not solver_case.cancelled
+
+
 def test_curvature_methods(channel_case):
     """The curvature method of a case and its relaxation constant, from Python."""
     methods = [yams.CurvatureMethod.DoubleDifferentiation, yams.CurvatureMethod.Blended,

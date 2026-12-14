@@ -212,7 +212,32 @@ PYBIND11_MODULE(yams, m)
     .def_readwrite("mf_ref_span",&SolverCase<T>::mf_ref_span)
     .def_readwrite("mf_uniform",&SolverCase<T>::mf_uniform)
     .def_readwrite("use_meridional_grad",&SolverCase<T>::use_meridional_grad)
-    .def_readwrite("on_iteration",&SolverCase<T>::on_iteration)
+    // on_iteration(iteration, delta_pos_max, delta_pos_moy): a callback returning
+    // None (a plain function) lets the run go on, only a false value stops it;
+    // None as the callback removes it
+    .def_property("on_iteration",
+        [](const SolverCase<T> &self) -> py::object
+        {
+            if (!self.on_iteration)
+                return py::none();
+            return py::cast(self.on_iteration);
+        },
+        [](SolverCase<T> &self, py::object f)
+        {
+            if (f.is_none())
+            {
+                self.on_iteration = nullptr;
+                return;
+            }
+            if (!PyCallable_Check(f.ptr()))
+                throw py::type_error("on_iteration must be callable or None");
+            self.on_iteration = [f = std::move(f)](size_t it, T r_max, T r_moy)
+            {
+                py::gil_scoped_acquire gil;
+                const py::object r = f(it, r_max, r_moy);
+                return r.is_none() || r.cast<bool>();
+            };
+        })
     .def_readonly("converged",&SolverCase<T>::converged)
     .def_readonly("cancelled",&SolverCase<T>::cancelled)
     .def_readonly("diverged",&SolverCase<T>::diverged)
