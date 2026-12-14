@@ -667,7 +667,7 @@ namespace yams
     }
 
     template <typename T>
-    auto balance_massflow(SolverCase<T> &solver_case, int i, T tol_mf)
+    auto balance_massflow(SolverCase<T> &solver_case, int i)
     {
         auto i_ref = solver_case.mf_ref_span;
         if(!solver_case.mf_uniform && i==i_ref)
@@ -718,8 +718,13 @@ namespace yams
                           (bld.mode == MeridionalBladeMode::DIRECT || bld.mode == MeridionalBladeMode::DESIGN_BETA_OUT);
         }
         auto RF = station_relaxation(gi, static_cast<size_t>(i), blade_angle);
-        auto tol_f = gi.tol_newtow_mf_f;
+        // Newton stops on its step in u, relative to the span (tol_newtow_mf_u),
+        // or on its residual in mass flow: an absolute tol_newtow_mf_f would leave
+        // a small machine's stream lines far off (1e-5 kg/s is 12 % of 8.5e-5), so
+        // the residual is also held to the step's accuracy, tol_u times the mass
+        // flow (q goes from 0 to Mf as u from 0 to 1): unchanged over 10 kg/s
         auto tol_u = gi.tol_newtow_mf_u;
+        auto tol_f = std::min(gi.tol_newtow_mf_f, tol_u * solver_case.inlet.Mf);
 
         auto count = nj-1;
         auto [u1, u2] = f_Q.bounds();
@@ -1218,7 +1223,7 @@ namespace yams
            detail::par_for(ni,
                 [&](const auto &i)
                 {
-                    delta_pos_array[i] = balance_massflow(solver_case, i, tol_rel_mf * solver_case.mf[i]) / g(i,nj-1).l;
+                    delta_pos_array[i] = balance_massflow(solver_case, i) / g(i,nj-1).l;
                 }
            );
             // // apply boundary conditions if static conditions

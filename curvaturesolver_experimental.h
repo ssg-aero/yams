@@ -7,7 +7,7 @@ namespace yams
 {
 
     template <typename T>
-    auto balance_massflow(SolverCaseBiPass<T> &bip_case, int i, T tol_mf)
+    auto balance_massflow(SolverCaseBiPass<T> &bip_case, int i)
     {
         T span_geom_residual{};
         if( i==bip_case.iBip())
@@ -18,8 +18,8 @@ namespace yams
         if( i >= bip_case.iBip())
         {
             span_geom_residual = std::max(
-                balance_massflow(bip_case.primary(), i, tol_mf),
-                balance_massflow(bip_case.secondary(), i, tol_mf)
+                balance_massflow(bip_case.primary(), i),
+                balance_massflow(bip_case.secondary(), i)
             );
         }
         else
@@ -79,8 +79,9 @@ namespace yams
             // auto span_geom_residual = 0.;
             // TODO use specifc params
             auto RF = bip_case.primary().gi->RF;
-            auto tol_f = bip_case.primary().gi->tol_newtow_mf_f;
+            // as balance_massflow(SolverCase): the residual held to the step's accuracy
             auto tol_u = bip_case.primary().gi->tol_newtow_mf_u;
+            auto tol_f = std::min(bip_case.primary().gi->tol_newtow_mf_f, tol_u * bip_case.inlet().inlet.Mf);
 
             auto nj_ = nj-1;
             for (auto j = 1; j < nj_; j++)
@@ -215,7 +216,7 @@ namespace yams
                 delta_pos_array_prim.begin(),
                 [&](const auto &i)
                 {
-                    return balance_massflow(bip_case, i, tol_rel_mf * bip_case.inlet().inlet.Mf);// / g(i,nj-1).l;
+                    return balance_massflow(bip_case, i);// / g(i,nj-1).l;
                 }
            );
             std::transform(
@@ -225,7 +226,7 @@ namespace yams
                 std::next(delta_pos_array_prim.begin(), bip_case.iBip()+1),
                 [&](const auto &i)
                 {
-                    return balance_massflow(prim, i, tol_rel_mf * bip_case.inlet().inlet.Mf);// / g(i,nj-1).l;
+                    return balance_massflow(prim, i);// / g(i,nj-1).l;
                 }
            );
            std::transform(
@@ -235,7 +236,7 @@ namespace yams
                 std::next(delta_pos_array_sec.begin(), bip_case.iBip()+1),
                 [&](const auto &i)
                 {
-                    return balance_massflow(sec, i, tol_rel_mf * bip_case.inlet().inlet.Mf);// / g(i,nj-1).l;
+                    return balance_massflow(sec, i);// / g(i,nj-1).l;
                 }
            );
 
@@ -418,7 +419,7 @@ namespace yams
                             // delta_pos_array.begin(),
                             [&](size_t i)
                             {
-                                balance_massflow(*solver_case, i, tol_rel_mf * solver_case->mf[i]);
+                                balance_massflow(*solver_case, i);
                             }
                     );
 

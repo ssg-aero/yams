@@ -105,6 +105,37 @@ TEST_CASE("meridionalapi.cancel_on_converged_iteration")
     CHECK_FALSE(res.solver_case.cancelled);
 }
 
+TEST_CASE("meridionalapi.small_mass_flow")
+{
+    // The rotor annulus scaled down a thousand times (its blade speeds kept): its
+    // mass flow is a millionth, 8.5e-5 kg/s, and its stream lines must lie where
+    // the full size's do, relative to the span. The relocation's Newton used to
+    // stop on an absolute residual of 1e-5 kg/s, 12 % of that mass flow: the
+    // stream lines were 4e-5 of the span off.
+    auto scaled = [](double s)
+    {
+        auto pb = annulus_rotor();
+        pb.hub = straight(0., 0.5 * s, s, 0.5 * s);
+        pb.shroud = straight(0., s, s, s);
+        pb.rows[0].z_le *= s;
+        pb.rows[0].z_te *= s;
+        pb.rows[0].rpm /= s;
+        return pb;
+    };
+    const auto full = yams::api::solve(scaled(1.));
+    const auto small = yams::api::solve(scaled(1e-3));
+    REQUIRE(full.status == yams::api::Status::Converged);
+    REQUIRE(small.status == yams::api::Status::Converged);
+    CHECK(small.solver_case.inlet.Mf == doctest::Approx(1e-6 * full.solver_case.inlet.Mf).epsilon(1e-9));
+    const auto &gf = *full.solver_case.gi->g, &gs = *small.solver_case.gi->g;
+    double off = 0.;
+    for (size_t i = 0; i < gf.nRows(); i++)
+        for (size_t j = 0; j < gf.nCols(); j++)
+            off = std::max(off, std::abs(gs(i, j).y / 1e-3 - gf(i, j).y) / 0.5);
+    CAPTURE(off);
+    CHECK(off < 1e-5);
+}
+
 TEST_CASE("meridionalapi.invalid_problems")
 {
     auto pb = annulus_rotor();
@@ -790,12 +821,12 @@ TEST_CASE("meridionalapi.balance_massflow_not_finite")
     {
         CAPTURE(scale);
         set_q(scale);
-        REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
+        REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3), yams::SolverDivergence);
     }
     // one inner value not finite
     set_q(1.);
     g(3, nj / 2).q = std::numeric_limits<double>::quiet_NaN();
-    REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
+    REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3), yams::SolverDivergence);
 }
 
 TEST_CASE("meridionalapi.local_relaxation")

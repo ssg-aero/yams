@@ -56,6 +56,10 @@ namespace yams
         /// largest value (std::numeric_limits<T>::max()) updates it at every
         /// iteration, which also saves about a tenth of the iterations.
         T rho_update_residual = 1e-2;
+        /// Stream lines' relocation, Newton on a station's cumulated mass flow q(u),
+        /// u the relative span: it stops on its step in u under tol_newtow_mf_u, or
+        /// on its residual under tol_newtow_mf_f (kg/s), held to tol_newtow_mf_u
+        /// times the mass flow for a small one
         T tol_newtow_mf_f = 1e-5;
         T tol_newtow_mf_u = 1e-6;
         size_t vm_distribution_max_count =200;
