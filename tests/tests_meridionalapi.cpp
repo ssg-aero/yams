@@ -87,6 +87,24 @@ TEST_CASE("meridionalapi.cancel")
     REQUIRE(res.iterations == 3);
 }
 
+TEST_CASE("meridionalapi.cancel_on_converged_iteration")
+{
+    // a progress returning false at the very iteration that converges: the run
+    // did converge, its status says so, not Cancelled
+    const auto pb = annulus_rotor();
+    const double tol = pb.options.tol_rel_pos;
+    size_t calls = 0;
+    auto res = yams::api::solve(pb, [&calls, tol](size_t, double, double r_moy)
+                                {
+                                    ++calls;
+                                    return !(r_moy < tol);
+                                });
+    CHECK(res.status == yams::api::Status::Converged);
+    CHECK(res.iterations == calls);
+    CHECK(res.iterations < pb.options.max_geom);
+    CHECK_FALSE(res.solver_case.cancelled);
+}
+
 TEST_CASE("meridionalapi.invalid_problems")
 {
     auto pb = annulus_rotor();

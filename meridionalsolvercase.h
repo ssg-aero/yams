@@ -160,11 +160,12 @@ namespace yams
         bool mf_uniform = false;
         bool use_meridional_grad=false;
         /// Called after each geometric iteration with (iteration, delta_pos_max, delta_pos_moy);
-        /// returning false stops the computation (cancelled = true).
+        /// returning false stops the computation (cancelled = true, unless that
+        /// iteration converged).
         std::function<bool(size_t, T, T)> on_iteration;
         /// Set by curvature_solver: stream lines positions converged within tol_rel_pos
         bool converged = false;
-        /// Set by curvature_solver: stopped by on_iteration
+        /// Set by curvature_solver: stopped by on_iteration before converging
         bool cancelled = false;
         /// Set by curvature_solver: the stream lines could no longer be relocated
         /// (they cross or coincide on a station, or their positions or residuals are

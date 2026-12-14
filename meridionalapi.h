@@ -357,7 +357,7 @@ namespace yams::api
     {
         Converged,     ///< stream lines positions within tol_rel_pos
         NotConverged,  ///< max_geom reached
-        Cancelled,     ///< stopped by the progress callback
+        Cancelled,     ///< stopped by the progress callback before converging (a stop asked at the iteration that converges leaves it Converged)
         Diverged,      ///< non finite values in the solution, or stream lines that could no longer be relocated (Result::divergence)
         /// stream lines positions within tol_rel_pos, but Vm held at the sonic
         /// limit at some points (Result::sonic_points), or stations that do not

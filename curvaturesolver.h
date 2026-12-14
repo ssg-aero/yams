@@ -1273,9 +1273,11 @@ namespace yams
               solver_case.divergence = e.what();
               break;
           }
+            // the callback sees every iteration, the last too; a stop asked at the
+            // iteration that converged leaves the run converged, not cancelled
             if (solver_case.on_iteration && !solver_case.on_iteration(count_geom, delta_pos_max, delta_pos_moy))
             {
-                solver_case.cancelled = true;
+                solver_case.cancelled = !converged;
                 break;
             }
         }
