@@ -32,7 +32,6 @@ def config_solver(state, solver_case):
 ])
 
 
-@pytest.mark.xfail(reason="known failure on master: result off the expected value", strict=False)
 def test_solve_base_channel(channel2, state, expected):
     crv_lst = channel2
     knots = crv_lst[1].knots()
@@ -49,6 +48,8 @@ def test_solve_base_channel(channel2, state, expected):
 
     yams.curvature_solver(solver_case)
 
+    # did not converge before the stations' Vm was solved again when the secant failed
+    assert solver_case.converged
     assert solver_case.gi.g(0,0).Tt == approx( solver_case.gi.g(ni-1,0).Tt )
     assert solver_case.gi.g(0,int(nj/2)).Vm > solver_case.gi.g(ni-1,int(nj/2)).Vm *expected["ral"]
     assert solver_case.gi.g(0,int(nj/2)).Tt == approx( solver_case.gi.g(ni-1,int(nj/2)).Tt )
@@ -143,7 +144,6 @@ def test_solve_base_stator(channel2,state, expected):
 ])
 
 
-@pytest.mark.xfail(reason="known failure on master: phi off psi(l) by about 1e-5", strict=False)
 def test_solve_base_rotor(channel4,state, expected):
     crv_lst = channel4
     knots = crv_lst[1].knots()
@@ -170,6 +170,8 @@ def test_solve_base_rotor(channel4,state, expected):
 
     yams.curvature_solver(solver_case)
 
+    # did not converge before the stations' Vm was solved again when the secant failed
+    assert solver_case.converged
     for j in range(nj):
         l   = solver_case.gi.g(i2,j).l / solver_case.gi.g(i2,nj-1 ).l
         U   = solver_case.gi.g(i2,j).y * blade_info.omg

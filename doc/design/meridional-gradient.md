@@ -363,14 +363,17 @@ Les seuils deviennent :
 
 ## 6. Point ouvert : l'hélice sur des stations très serrées
 
-L'hélice de tbf (`propeller_problem_yams_sign`) se comporte ainsi avec les termes :
+L'hélice de tbf (`propeller_problem_yams_sign`) se comporte ainsi avec les termes
+(clang -O3, `max_geom` = 8000) :
 
-- 17 stations : 508 itérations ;
-- 31 stations : 1267 itérations ;
-- 41 stations : 2012 itérations ;
-- 51 et 61 stations : divergence en 200 à 300 itérations, avec des points au plancher.
+- 17 stations : 520 itérations ;
+- 31 stations : 1265 itérations ;
+- 41 stations : 2129 itérations ;
+- 51 et 61 stations : divergence en 326 et 445 itérations, avec des points au
+  plancher (303 et 948 avant que `compute_vm_distribution` résolve de nouveau une
+  station que sa sécante laisse non résolue, radial-channel.md § 2.8).
 
-Option désactivée, elle converge à 61 stations en 5755 itérations.
+Option désactivée, elle converge à 61 stations en 5808 itérations (5807 avant).
 
 - **Où ça commence.** Aux stations du bord d'attaque, espacées de 0,004 de l'envergure.
   Les dérivées d ln(aire)/dm du tube de courant y atteignent 10 à 30.
@@ -395,20 +398,26 @@ d'hélice) a une grille initiale sous 0,9 : `Auto` prend les termes.
 
 | r0 | Stations | Termes (`On`) | Sans (`Off`) | `Auto` |
 |---|---|---|---|---|
-| 0,05 | 31 | converge, 2674 | converge, 2957 | avec les termes, 2674 |
-| 0,05 | 51 | diverge, 290 | converge, 7938 | relancé sans, 7938, averti |
-| 0,07 | 51 | diverge, 195 (*) | non convergé en 8000 | relancé sans, non convergé, averti |
+| 0,05 | 31 | converge, 2700 | converge, 3024 | avec les termes, 2700 |
+| 0,05 | 51 | diverge, 205 | converge, 7990 | relancé sans, 7990, averti |
+| 0,07 | 51 | diverge, 2257 (*) | non convergé en 8000 | relancé sans, non convergé, averti |
+| 0,07 | 61 | diverge, 234 | non convergé en 8000 | relancé sans, non convergé, averti |
+
+Mesures en clang -O3, `max_geom` = 8000.
 
 (*) Depuis que `compute_vm_distribution` résout de nouveau, avec un encadrement, une
 station que sa sécante laisse non résolue (radial-channel.md § 2.8, cas
-`wiesner_warning`), `On` y diverge plus tard : à 596, 918 ou 2257 itérations selon le
-build (clang -O0, -O3 -ffp-contract=off, -O3), au lieu de 280 juste avant. `Off` et
-les deux autres lignes ne changent pas (r0 = 0,05 à 51 stations : 205 au lieu de 204).
+`wiesner_warning`), `On` y diverge plus tard et selon le build : à 596, 918 ou 2257
+itérations (clang -O0, -O3 -ffp-contract=off, -O3), au lieu de 270 à 340 avant. À 61
+stations, la divergence tombe à 234 itérations sur les trois builds (208 avant). Les
+deux lignes à r0 = 0,05 ne bougent pas, à une itération près (204 avant pour `On` à 51
+stations).
 
 Les tests `meridional_gradient_auto_hub_cone` (31 stations, les termes pris) et
-`meridional_gradient_auto_rerun` (r0 = 0,07, 51 stations, `max_geom` = 3000 : la
-relance, identique au bit près à `Off`, ce qui montre que l'état initial est refait ;
-`On` y diverge) le fixent. Pendant la relance, le rappel de progression continue à
+`meridional_gradient_auto_rerun` (r0 = 0,07, 61 stations, `max_geom` = 500 : la
+relance, identique au bit près à `Off` sur les trois builds, ce qui montre que l'état
+initial est refait ; `On` y diverge, à 234 itérations, donc avec 266 de marge) le
+fixent. Pendant la relance, le rappel de progression continue à
 compter depuis la dernière itération du premier calcul ; `Result::iterations` ne
 compte que la relance.
 

@@ -486,7 +486,7 @@ struct BladeRow
     - Mesure (41 stations par défaut, débit −5 à +5 % ; 31 à 51 stations) : avant,
       8, 4 et 9 cas convergés sur 11 en débit selon le build, 8, 7 et 8 sur 11 en
       stations ; après, les 22 convergent sur les trois builds, avec les mêmes
-      nombres d'itérations (317 à 323 en débit, 183 à 491 en stations).
+      nombres d'itérations (317 à 330 en débit, 183 à 491 en stations).
     - Les autres cas ne changent pas au bit près : sans glissement, σ donné, Wiesner
       centrifuge (152 itérations en incompressible, 139 en compressible), gabarit de
       tbf (474 en `Auto`, 261 en `ArcLength`, 257 sans les termes du gradient),
@@ -495,8 +495,13 @@ struct BladeRow
       sous 5e-14 en relatif ; l'hélice à cône de moyeu avec les termes du gradient
       méridien (meridional-gradient.md § 6), qui diverge plus tard (r0 = 0,07 à 51
       stations : 596 à 2257 itérations selon le build au lieu de 280 ; r0 = 0,05 :
-      205 au lieu de 204). Le test `meridional_gradient_auto_rerun` passe donc à
-      `max_geom` = 3000 pour garder sa divergence.
+      205 au lieu de 204). Le test `meridional_gradient_auto_rerun` passe donc à 61
+      stations, où la divergence ne dépend pas du build (234 itérations).
+    - **Point ouvert :** la correction se prémunit de la non-pureté d'`eq_massflow`
+      sans la supprimer. Sur `wiesner_warning`, la reprise est le chemin normal (3 à
+      15 stations par calcul). Une suite propre prendrait la pente de la sécante
+      depuis un même état restauré de la station (Vm, β retardé, propriétés du gaz),
+      pour que les deux évaluations ne diffèrent que par vmi.
 - **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
   agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
   équivalente) pourra venir plus tard par `BladeInfo::tb`.

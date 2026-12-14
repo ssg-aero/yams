@@ -2404,8 +2404,8 @@ namespace
 TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
 {
     // An axial channel with a hub cone: Auto takes the terms (its initial grid at
-    // cos(phi + gamma) 0.74), and converges with them at 31 stations (2674
-    // iterations, 2957 without).
+    // cos(phi + gamma) 0.74), and converges with them at 31 stations (2700
+    // iterations, 3024 without).
     const auto res = yams::api::solve(propeller_hub_cone(0.05, 31));
     CAPTURE(res.divergence);
     REQUIRE(res.status == yams::api::Status::Converged);
@@ -2416,15 +2416,15 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
 
 TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
 {
-    // With the cone from 0.07, at 51 stations, the terms make the propeller
+    // With the cone from 0.07, at 61 stations, the terms make the propeller
     // diverge from its leading edge's close stations (doc/design/meridional-
-    // gradient.md, 6; at 596 to 2257 iterations with clang -O0 to -O3, 280 before
-    // the stations' Vm was solved again when the secant failed): Auto runs it
-    // again without them, warned, here stopped at max_geom. The second run is
-    // Off's to the bit: the initial state is made again. On returns the
-    // divergence as it is.
-    constexpr size_t max_geom = 3000;
-    auto pb = propeller_hub_cone(0.07, 51);
+    // gradient.md, 6; at 234 iterations with clang -O3, -O0 and
+    // -ffp-contract=off alike; at 51 stations it ranged from 596 to 2257 with the
+    // build): Auto runs it again without them, warned, here stopped at max_geom.
+    // The second run is Off's to the bit: the initial state is made again. On
+    // returns the divergence as it is.
+    constexpr size_t max_geom = 500;
+    auto pb = propeller_hub_cone(0.07, 61);
     pb.options.max_geom = max_geom;
     std::vector<size_t> its;
     const auto res = yams::api::solve(pb, [&its](size_t it, double, double) { its.push_back(it); return true; });
@@ -2466,8 +2466,8 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_rerun_callback")
     // once, between the first run's last Progress call and the second run's first,
     // with the first run's iterations, its divergence and the second run's max_geom.
     using yams::api::RerunInfo;
-    constexpr size_t max_geom = 3000;
-    auto pb = propeller_hub_cone(0.07, 51);
+    constexpr size_t max_geom = 500;
+    auto pb = propeller_hub_cone(0.07, 61);
     pb.options.max_geom = max_geom;
     std::vector<size_t> its; // Progress's iterations; 0 marks on_rerun
     std::vector<RerunInfo> reruns;
@@ -2516,8 +2516,8 @@ TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_not_called")
     CHECK(auto_ok.solver_case.use_meridional_grad);
     CHECK(n == 0u);
 
-    auto pb = propeller_hub_cone(0.07, 51);
-    pb.options.max_geom = 3000;
+    auto pb = propeller_hub_cone(0.07, 61);
+    pb.options.max_geom = 500;
     pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
     const auto on = yams::api::solve(pb, go, count);
     CHECK(on.status == yams::api::Status::Diverged);
