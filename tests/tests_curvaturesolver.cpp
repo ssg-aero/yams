@@ -442,18 +442,20 @@ namespace
     // test_007 (tests/data/README.md): the run converges before max_geom, the
     // total temperature is kept along each stream line, the mass flow along the
     // channel.
-    // Known (2026-12-14), with a fixed or a local relaxation alike: only test_007
-    // (mixed) converges, in 307 iterations. test_005 (stream) does not but carries
-    // its mass flow: the test divides its relaxation factor by 100 (gi.RF /= 100 on
-    // the case's GridInfo, 0.025 to 2.5e-4), its mean displacement then stays
-    // between 4e-5 and 5e-5, slowly rising, over 2000 iterations; at 0.025 it
-    // oscillates as test_006's. test_006 (span) does not, its residual oscillating
-    // about 0.1 and some stations carrying up to ten times the inlet's mass flow.
-    // Those are warnings (WARN_FALSE: said the day they converge, then make them
-    // checks), the total temperature and test_005's mass flow are checks; max_geom
-    // 300 (it was 5000 for test_006, 80 s). A warning prints only the day its fault
-    // is gone (a run converging, test_006 keeping its mass flow), and ctest does
-    // not show it: run tests_curvaturesolver itself (-tc="*non_otrtho*") to see it.
+    // test_007 (mixed) converges, in 307 iterations, and test_006 (span) in 264
+    // (max_geom 600, tol_rel_mf 1e-7; with clang -O3, -O0 and -ffp-contract=off
+    // alike): both are checked. test_006 did not converge before the stations'
+    // Vm was solved again when the secant failed (its residual oscillated about
+    // 0.1, some stations carrying up to ten times the inlet's mass flow).
+    // Known (2026-12-14), with a fixed or a local relaxation alike: test_005
+    // (stream) does not converge but carries its mass flow: the test divides its
+    // relaxation factor by 100 (gi.RF /= 100 on the case's GridInfo, 0.025 to
+    // 2.5e-4), its mean displacement then stays between 4e-5 and 5e-5, slowly
+    // rising, over 2000 iterations; at 0.025 it oscillates. Its convergence is a
+    // warning (WARN_FALSE: said the day it converges, then make it a check), its
+    // mass flow and the total temperature are checks; max_geom 300. A warning
+    // prints only the day its fault is gone, and ctest does not show it: run
+    // tests_curvaturesolver itself (-tc="*non_otrtho*") to see it.
     struct KnownFaults
     {
         bool not_converged{false};
@@ -604,8 +606,13 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
             .Ts   = [](auto l_rel){return 300. +50. * std::sin( l_rel * std::numbers::pi );},
             .Vm_moy=Vm
         },
-        .max_geom = 300
+        .max_geom = 600
     };
+    // At the default tol_rel_mf (1e-4), the stations' mass flow balance leaves
+    // the stream lines a noise floor of 0.6 times tol_rel_pos: the run converged
+    // (245 to 253 iterations), but on a thin margin. At 1e-7, the floor is 7e-4
+    // times the tolerance.
+    solver_case.tol_rel_mf = 1e-7;
 
 
     {        // shadowing
@@ -621,7 +628,7 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
              << duration.count() << " microseconds" << std::endl;
 
 
-        check_channel(solver_case, {.not_converged = true, .mass_flow = true});
+        check_channel(solver_case);
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_006.vts");
         #if YAMS_TESTS_PLOT

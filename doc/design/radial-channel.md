@@ -497,6 +497,11 @@ struct BladeRow
       stations : 596 à 2257 itérations selon le build au lieu de 280 ; r0 = 0,05 :
       205 au lieu de 204). Le test `meridional_gradient_auto_rerun` passe donc à 61
       stations, où la divergence ne dépend pas du build (234 itérations).
+    - Gains, là où la sécante échouait : la grille tbs `test_006` (sans aube)
+      converge, en 264 itérations à `tol_rel_mf` = 1e-7, et garde son débit (7e-7) ;
+      elle oscillait autour de 0,1, certaines stations portant jusqu'à dix fois le
+      débit d'entrée. Le canal et le rotor de base des tests Python convergent (193
+      itérations à `tol_rel_mf` = 1e-7 et 211 ; non convergés à 120 et 500 avant).
     - **Point ouvert :** la correction se prémunit de la non-pureté d'`eq_massflow`
       sans la supprimer. Sur `wiesner_warning`, la reprise est le chemin normal (3 à
       15 stations par calcul). Une suite propre prendrait la pente de la sécante
