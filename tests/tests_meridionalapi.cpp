@@ -220,7 +220,8 @@ TEST_CASE("meridionalapi.inlet_vm_mean")
         CHECK(m.find("lower vm_mean") == std::string::npos);
     }
 
-    // vm_mean past Mach 1 at the inlet: its mass flow would be that of a lower,
+    // vm_mean past Mach 1 at the inlet (absolute; the mass flux peaks at the
+    // meridional Mach number 1, a margin with swirl): its mass flow would be that of a lower,
     // subsonic velocity (the mass flux rho Vm decreases past it), refused
     pb.inlet.mass_flow.reset();
     for (auto [vm, vu, refused] : {std::tuple{300., 0., false}, {300., 100., true}, {400., 0., true}, {760., 0., true}})

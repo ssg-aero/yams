@@ -443,13 +443,17 @@ namespace
     // total temperature is kept along each stream line, the mass flow along the
     // channel.
     // Known (2026-12-14), with a fixed or a local relaxation alike: only test_007
-    // (mixed) converges, in 307 iterations. test_005 (stream) does not (its
-    // relaxation divided by 100 freezes its displacements) but carries its mass
-    // flow; test_006 (span) does not, its residual oscillating about 0.1 and some
-    // stations carrying up to ten times the inlet's mass flow. Those are warnings
-    // (WARN_FALSE: said the day they converge, then make them checks), the total
-    // temperature and test_005's mass flow are checks; max_geom 300 (it was 5000
-    // for test_006, 80 s).
+    // (mixed) converges, in 307 iterations. test_005 (stream) does not but carries
+    // its mass flow: the test divides its relaxation factor by 100 (gi.RF /= 100 on
+    // the case's GridInfo, 0.025 to 2.5e-4), its mean displacement then stays
+    // between 4e-5 and 5e-5, slowly rising, over 2000 iterations; at 0.025 it
+    // oscillates as test_006's. test_006 (span) does not, its residual oscillating
+    // about 0.1 and some stations carrying up to ten times the inlet's mass flow.
+    // Those are warnings (WARN_FALSE: said the day they converge, then make them
+    // checks), the total temperature and test_005's mass flow are checks; max_geom
+    // 300 (it was 5000 for test_006, 80 s). A warning prints only the day its fault
+    // is gone (a run converging, test_006 keeping its mass flow), and ctest does
+    // not show it: run tests_curvaturesolver itself (-tc="*non_otrtho*") to see it.
     struct KnownFaults
     {
         bool not_converged{false};

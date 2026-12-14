@@ -159,8 +159,10 @@ namespace yams::api
         /// 150 m/s; up to +7 % in runs at lower vm_mean that do not converge).
         /// (Before, the density at Vm = 0: about 10 % more mass flow at 150 m/s.)
         /// Refused where the inlet velocity sqrt(vm_mean^2 + Vu^2) reaches the speed
-        /// of sound (past it, the mass flux rho Vm decreases: the mass flow would be
-        /// that of a lower, subsonic velocity), or Ts is not positive.
+        /// of sound a = sqrt(gamma R Ts), or Ts is not positive. The mass flux rho Vm
+        /// peaks at Vm = a, the meridional Mach number 1: past it the mass flow would
+        /// be that of a lower, subsonic velocity. Refusing from the absolute Mach
+        /// number 1 is a margin with swirl.
         double vm_mean{30.};
         /// The mass flow itself, kg/s, all the annulus: when set, vm_mean is not used
         /// (a design point is given by its mass flow)
@@ -1612,7 +1614,8 @@ namespace yams::api
             // The static state of the inlet at a meridional velocity vm, on the
             // initial stream lines (relative span l = l / l_tot): refused where the
             // velocity takes all the total enthalpy (Ts <= 0), or, from vm_mean,
-            // reaches the speed of sound
+            // reaches the speed of sound (the mass flux peaks at the meridional Mach
+            // number 1: the absolute one is a margin with swirl)
             const auto &g = *sc.gi->g;
             const size_t nj0 = g.nCols();
             const double l_tot = g(0, nj0 - 1).l;
@@ -1633,8 +1636,9 @@ namespace yams::api
                     throw std::invalid_argument(std::format(
                         "yams: the inlet velocity sqrt(vm_mean^2 + Vu^2) = {:.6g} m/s reaches the speed of sound "
                         "sqrt(gamma R Ts) = {:.6g} m/s at the relative span {:.3g} (vm_mean {:.6g} m/s, Vu {:.6g} m/s): "
-                        "past Mach 1 the mass flux rho Vm decreases, vm_mean's mass flow would be that of a lower, "
-                        "subsonic velocity; lower vm_mean or the swirl, or give the mass flow",
+                        "refused from an absolute Mach number of 1, a margin with swirl: the mass flux rho Vm peaks at "
+                        "Vm = sqrt(gamma R Ts) (the meridional Mach number 1), past which vm_mean's mass flow would be that "
+                        "of a lower, subsonic velocity; lower vm_mean or the swirl, or give the mass flow",
                         v, a, l, vm, vu));
                 return std::array{ts, pb.inlet.Pt(l) * std::pow(ts / tt, ga / (ga - 1.))};
             };

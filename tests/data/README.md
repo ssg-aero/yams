@@ -16,7 +16,9 @@ converges, keeps the total temperature along each stream line and the mass flow
 along the channel. Only `test_007` converges. `test_005` keeps its mass flow
 (3e-5) without converging; `test_006` neither converges nor keeps it, some of its
 stations carrying up to ten times the inlet's mass flow. Those known faults are
-warnings, not failures (see the test file).
+warnings, not failures (see the test file). A warning prints only the day its
+fault is gone, and ctest does not show it: run
+`tests_curvaturesolver -tc="*non_otrtho*"` itself to see it.
 
 The other grids the tests refer to (`test_001*`, `test_002` to `test_004`,
 `test_008`, `test_009`, `alpx001`, `turbine_grid`) came from the former tbslib
