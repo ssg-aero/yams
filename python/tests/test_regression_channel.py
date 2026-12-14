@@ -5,8 +5,9 @@ The case and the sequence of calls reproduce what cosapp-turbo does
 VmMoy/Ts/Ps/Vu, compressible, stream lines relocation, uniform mass flow.
 
 The reference values are the converged solution (max_geom raised from 200 to
-1000: the channel converges in 221 iterations, the former references stopped at
-200, 2e-5 short of tol_rel_pos, within 2e-6 of these). A fix that changes the
+1000: the channel converges in 221 iterations; the former references stopped at
+200, 2e-5 short of tol_rel_pos, within 1.6e-5 of these on the inlet Vm and 2e-6
+elsewhere). A fix that changes the
 solution must update them on purpose and say why in its commit.
 """
 import math

@@ -13,8 +13,10 @@ inputs in `tbs/tests/in`), generated with tbs f7d1953:
 They are versioned (13.3 KB in all; `.gitignore` excludes the other `*.vts`).
 `tests_curvature_solver.vtk_non_otrtho_channel_*_dir` check on them that the run
 converges, keeps the total temperature along each stream line and the mass flow
-along the channel: only `test_007` converges, the two others are `may_fail`
-(see the test file).
+along the channel. Only `test_007` converges. `test_005` keeps its mass flow
+(3e-5) without converging; `test_006` neither converges nor keeps it, some of its
+stations carrying up to ten times the inlet's mass flow. Those known faults are
+warnings, not failures (see the test file).
 
 The other grids the tests refer to (`test_001*`, `test_002` to `test_004`,
 `test_008`, `test_009`, `alpx001`, `turbine_grid`) came from the former tbslib
