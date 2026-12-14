@@ -397,10 +397,16 @@ d'hélice) a une grille initiale sous 0,9 : `Auto` prend les termes.
 |---|---|---|---|---|
 | 0,05 | 31 | converge, 2674 | converge, 2957 | avec les termes, 2674 |
 | 0,05 | 51 | diverge, 290 | converge, 7938 | relancé sans, 7938, averti |
-| 0,07 | 51 | diverge, 195 | non convergé en 8000 | relancé sans, non convergé, averti |
+| 0,07 | 51 | diverge, 195 (*) | non convergé en 8000 | relancé sans, non convergé, averti |
+
+(*) Depuis que `compute_vm_distribution` résout de nouveau, avec un encadrement, une
+station que sa sécante laisse non résolue (radial-channel.md § 2.8, cas
+`wiesner_warning`), `On` y diverge plus tard : à 596, 918 ou 2257 itérations selon le
+build (clang -O0, -O3 -ffp-contract=off, -O3), au lieu de 280 juste avant. `Off` et
+les deux autres lignes ne changent pas (r0 = 0,05 à 51 stations : 205 au lieu de 204).
 
 Les tests `meridional_gradient_auto_hub_cone` (31 stations, les termes pris) et
-`meridional_gradient_auto_rerun` (r0 = 0,07, 51 stations, `max_geom` = 400 : la
+`meridional_gradient_auto_rerun` (r0 = 0,07, 51 stations, `max_geom` = 3000 : la
 relance, identique au bit près à `Off`, ce qui montre que l'état initial est refait ;
 `On` y diverge) le fixent. Pendant la relance, le rappel de progression continue à
 compter depuis la dernière itération du premier calcul ; `Result::iterations` ne

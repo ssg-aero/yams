@@ -62,7 +62,8 @@ namespace yams::api
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
     /// its correction takes sigma down to 0 as r1 / r2 goes to 1 (0.25 for 12
-    /// blades at 30 deg and r1 / r2 = 0.95). solve warns (Result::warnings).
+    /// blades at 30 deg and r1 / r2 = 0.95). solve warns (Result::warnings). Such
+    /// a row does almost no work, but the run converges (radial-channel.md 2.8).
     inline constexpr double wiesner_ratio_warning = 0.9;
 
     /// Wiesner's slip factor (1967): sigma = 1 - sqrt(cos kappa2) / Z^0.7, kappa2 the

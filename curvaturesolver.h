@@ -784,18 +784,61 @@ namespace yams
         auto mf_    = 0., mf_pre = 0.; // mf shall allways be strictly positive
         int count   = 0;
         auto max_count = solver_case.gi->vm_distribution_max_count;
-        while (err_mf > tol_rel_mf && count < max_count)
+        // The secant takes its slope from two evaluations eps apart, but
+        // eq_massflow is not a pure function of vmi: each call starts from the
+        // station's state the last one left (gas properties, the lagged flow
+        // angle). Where that state weighs (downstream of a trailing edge with a
+        // large slip, Wiesner's at sigma 0.16), the slope can be noise of any sign
+        // and size, and the steps flew to the bounds and cycled there for all of
+        // max_count: the station kept a fraction of its mass flow, and the run
+        // diverged a few iterations later. A station the plain secant leaves
+        // unsolved is solved again from its first vmi, safeguarded: the mass flow
+        // increases with vmi (subsonic), the values tried bracket the solution (lo
+        // carrying less, hi more), and a step whose slope is not positive or that
+        // leaves the bracket is replaced by the bracket's midpoint, or, before both
+        // ends are known, by vmi scaled by the mass flow's ratio (within a factor
+        // 2). A station the plain secant solves keeps its steps, bit for bit.
+        const T vmi_first = vmi;
+        for (bool safe : {false, true})
         {
-            if(i==0 && solver_case.inlet.mode == MeridionalBC::INLET_Mf_Tt_Pt_Vu)
+            if (safe)
             {
-                apply_bc(solver_case);
+                if (!(err_mf > tol_rel_mf))
+                    break;
+                vmi = vmi_first;
+                err_mf = tol_rel_mf * 10.;
+                count = 0;
             }
-            mf_pre = eq_massflow(vmi - eps, solver_case, i, integrate);
-            mf_ = eq_massflow(vmi, solver_case, i, integrate);
-            vmi = vmi - eps * (mf_ - mf) / (mf_ - mf_pre);
-            vmi = fmin(fmax(1e-3,vmi),Vmi_max); // TODO improve test
-            err_mf = fabs(mf_ - mf) / mf;
-            count++;
+            T lo{}, hi = std::numeric_limits<T>::infinity();
+            while (err_mf > tol_rel_mf && count < max_count)
+            {
+                if(i==0 && solver_case.inlet.mode == MeridionalBC::INLET_Mf_Tt_Pt_Vu)
+                {
+                    apply_bc(solver_case);
+                }
+                mf_pre = eq_massflow(vmi - eps, solver_case, i, integrate);
+                mf_ = eq_massflow(vmi, solver_case, i, integrate);
+                auto next = vmi - eps * (mf_ - mf) / (mf_ - mf_pre);
+                if (safe)
+                {
+                    if (mf_ < mf)
+                        lo = std::max(lo, vmi);
+                    else if (mf_ >= mf)
+                        hi = std::min(hi, vmi);
+                    if (!(mf_ - mf_pre > 0.) || !(next > lo && next < hi))
+                    {
+                        if (lo > 0. && std::isfinite(hi))
+                            next = 0.5 * (lo + hi);
+                        else if (mf_ > 0. && std::isfinite(mf_))
+                            next = std::clamp(vmi * mf / mf_, 0.5 * vmi, 2. * vmi);
+                        else
+                            next = 2. * vmi;
+                    }
+                }
+                vmi = fmin(fmax(1e-3,next),Vmi_max); // TODO improve test
+                err_mf = fabs(mf_ - mf) / mf;
+                count++;
+            }
         }
         if (verbose)
         {
