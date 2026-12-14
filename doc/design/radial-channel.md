@@ -285,6 +285,76 @@ en fin de struct.
   - Test : demi-tour sur des arcs concentriques. φ va de 90° à 270° sans saut, et la
     courbure vaut 1/R aux parois à 2 % près.
 
+### 2.7 bis Stations dans un coude (`StationSpacing::Normal`)
+
+- **Le défaut d'`ArcLength` dans un coude.** Entre deux stations dures (entrée, bords
+  des rangées, sortie), une station intermédiaire a ses pieds à la même fraction de
+  l'abscisse curviligne de chaque carter. Dans un coude, les carters n'ont pas la même
+  longueur (π r sur le moyeu intérieur, π (r + b) sur le carter extérieur d'un demi-tour
+  concentrique) : les pieds se décalent le long du coude, et la station finit presque
+  le long de l'écoulement.
+  - Constaté sur `ko_impeller_1` de tbf (roue, diffuseur à aubes, crossover à 180°,
+    retour radial, sortie axiale) : 31 stations refusées, cos(φ + γ) = 0,18 à la
+    station 21, sous le seuil de 0,3 ; le même refus de 15 à 81 stations.
+  - Test : un crossover analytique (sortie radiale de r 0,05 à 0,1, demi-tour autour
+    du moyeu de rayon 4 mm, largeur 5 mm, retour jusqu'à r 0,09), cos minimal 0,07.
+- **`StationSpacing::Normal`.** Les stations restent réparties le long de l'abscisse
+  curviligne moyenne, comme avec `ArcLength`, mais leurs pieds sont appariés pour que
+  chacune coupe le moyeu et le carter **sous le même angle** : la corde est normale à
+  la bissectrice des tangentes des deux carters, soit les rayons d'un coude
+  concentrique, et la normale commune de deux parois parallèles.
+  - `detail::FootPairing` calcule cet appariement sur les échantillons des carters.
+    Depuis chaque point de l'un, il cherche le pied sur l'autre où la projection de la
+    corde sur la somme des tangentes change de signe. Il retient les carters allant
+    dans le même sens (tangentes à moins de 70°) et la corde la plus courte. Les paires
+    sont triées par abscisse moyenne m, et seules celles qui avancent sur les deux
+    carters sont gardées. L'écart d = c_shroud − c_hub est tenu en fonction de m.
+  - Chaque carter avance d'au moins un quart de l'avance moyenne
+    (`FootPairing::min_advance`). Sans cela, à un angle vif d'un carter, les stations
+    partiraient en éventail de l'angle, leurs pieds réunis en un point.
+  - **Les stations dures ne bougent pas.** Dans chaque bloc, l'écart de chaque station
+    dure à l'appariement est corrigé, et la correction s'éteint linéairement sur trois
+    cordes de la station (`normal_fade_widths`). Un bord penché garde donc sa
+    pente, les stations voisines la partagent, et l'appariement reprend au-delà.
+  - Des pieds qui reculeraient sur un carter sont refusés, avec les deux stations dures
+    du bloc nommées.
+- **Résultats.**
+  - Crossover du test, 31 stations : cos minimal 0,997 au lieu de 0,07, convergé en
+    12 itérations.
+  - 18 variantes (largeur 5 à 12 mm, rayon intérieur 2 à 6 mm, retour jusqu'à r 0,06
+    ou 0,09), à 11, 31 et 61 stations : toutes convergent.
+    - À 31 et 61 stations, cos minimal ≥ 0,97.
+    - À 11 stations, il descend à 0,70 au moyeu dans le coude le plus serré (largeur
+      5 mm, rayon 2 mm) : 11 stations ne suivent pas le coude, et φ des lignes de la
+      grille, tiré de si peu de points, s'écarte de la paroi.
+    - Avec `ArcLength` à 31 stations, cos minimal de 0,01 à 0,52. Les retours courts
+      sont refusés, ou leur grille n'est même pas construite.
+  - Avec un diffuseur à aubes dans la sortie radiale, les bords sont les mêmes qu'avec
+    `ArcLength`, au bit près. Au-delà de 6 stations du BF, cos ≥ 0,99 jusqu'à la
+    sortie. Le BF lui-même penche (cos 0,85, ses pieds au même paramètre sur des
+    carters de longueurs différentes) : c'est la station donnée.
+  - `ko_impeller_1` avec `Normal` (essai local, tbf modifié pour le passer) : plus
+    aucun refus, de 11 à 81 stations, et cos(φ + γ) ≥ 0,83.
+    - Le calcul s'arrête en `FlowReversal` (en `NotConverged` à 15 et 41 stations).
+    - Vm est au plancher en deux endroits : au moyeu de la roue juste après son BA, et
+      le long du carter extérieur, du sommet du coude jusqu'à la sortie.
+    - C'est l'écoulement que le modèle donne à ce point de fonctionnement (courbure
+      forte du coude, fluide parfait), pas la place des stations.
+- **Défaut inchangé.** `Auto` garde z, sinon `ArcLength`.
+  - Tous les tests passent avec `Normal` forcé partout, sauf la géométrie de refus à
+    angles vifs (carters de degré 1 repliés au-delà du radial), où une station touche
+    l'angle (cos 0,07).
+  - Passer `Auto` à `Normal` sur les canaux radiaux changerait les grilles de tous les
+    consommateurs.
+  - tbf passe `ArcLength` explicitement sur un canal radial : c'est à lui de passer
+    `Normal` (au moins quand le canal a un coude).
+- **Message de refus.** Il nomme la station : une station dure (« the trailing edge of
+  blade row S1 », « the inlet station »), ou les deux stations dures qui encadrent une
+  station intermédiaire. Il situe le point en (z, r) et donne le remède selon le cas :
+  - un bord couché le long de l'écoulement ;
+  - les pieds d'`ArcLength` décalés dans un coude : prendre `StationSpacing::Normal` ;
+  - une station intermédiaire penchée comme ses voisines dures.
+
 ### 2.8 Glissement en sortie de rangée (aube équivalente)
 
 En mode DIRECT, β de sortie = angle métal : sur une roue centrifuge, le travail est

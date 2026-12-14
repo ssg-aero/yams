@@ -1339,7 +1339,13 @@ TEST_CASE("meridionalapi.crossing_cos")
     }
     catch (const std::invalid_argument &e)
     {
-        CHECK(std::string{e.what()}.find("min_crossing_cos") != std::string::npos);
+        // the row edge named, the point located
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("min_crossing_cos") != std::string::npos);
+        // (the first refused: a station in between, leaning as the edge after it)
+        CHECK(m.find("the leading edge of blade row R1") != std::string::npos);
+        CHECK(m.find("(z, r) = (") != std::string::npos);
     }
     // accepted with a lower threshold
     pb.options.min_crossing_cos = 0.2;
@@ -2390,3 +2396,154 @@ TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_crossing")
     }
 }
 
+
+namespace
+{
+    // A crossover: a vaneless radial channel of width b out from r1 to R, a 180 deg
+    // bend about the hub (inner radius ri, the shroud's ri + b, concentric), and back
+    // in from R to r2. The walls' straight parts have the same lengths, the bend's
+    // differ: pi ri on the hub, pi (ri + b) on the shroud.
+    Curve2d crossover_wall(double z0, double rho, double zc, double r1, double R, double r2)
+    {
+        constexpr double pi = std::numbers::pi;
+        std::vector<std::array<double, 2>> pts;
+        const size_t n_line = 40, n_arc = 60;
+        for (size_t k = 0; k < n_line; k++)
+            pts.push_back({z0, r1 + (R - r1) * k / n_line});
+        for (size_t k = 0; k < n_arc; k++)
+        {
+            const double th = pi * (1. - double(k) / n_arc);
+            pts.push_back({zc + rho * std::cos(th), R + rho * std::sin(th)});
+        }
+        for (size_t k = 0; k <= n_line; k++)
+            pts.push_back({zc + rho, R - (R - r2) * k / n_line});
+        // parameter: the arc length
+        std::vector<double> u(pts.size(), 0.);
+        for (size_t k = 1; k < pts.size(); k++)
+            u[k] = u[k - 1] + std::hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+        for (auto &x : u)
+            x /= u.back();
+        return gbs::interpolate(pts, u, 3);
+    }
+
+    yams::api::Problem crossover(double b = 0.005, double ri = 0.006, double r1 = 0.05, double R = 0.1, double r2 = 0.06)
+    {
+        yams::api::Problem pb;
+        const double zc = b + ri; // the bend's centre
+        pb.hub = crossover_wall(b, ri, zc, r1, R, r2);
+        pb.shroud = crossover_wall(0., ri + b, zc, r1, R, r2);
+        pb.inlet.vm_mean = 30.;
+        pb.inlet.Vu = [](double) { return 60.; };
+        pb.options.n_stations = 31;
+        return pb;
+    }
+
+    double least_crossing_cos(const yams::SolverCase<double> &sc)
+    {
+        double c = 2.;
+        for (const auto &gp : *sc.gi->g)
+            c = std::min(c, gp.cgp);
+        return c;
+    }
+}
+
+TEST_CASE("meridionalapi.crossover_stations")
+{
+    // A crossover whose return leg is shorter than the outgoing one: the stations
+    // spread along each wall's arc length pair feet that drift apart along the
+    // bend, the hub's being shorter, until a station lies along the flow (cos 0.07):
+    // refused, the station between the inlet and the outlet located. Spread
+    // StationSpacing::Normal, each crosses both walls at the same angle (cos > 0.99
+    // here) and the flow converges.
+    auto pb = crossover(0.005, 0.004, 0.05, 0.1, 0.09);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("a station along the flow accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("between the inlet station and the outlet station") != std::string::npos);
+        CHECK(m.find("(z, r) = (") != std::string::npos);
+        CHECK(m.find("StationSpacing::Normal") != std::string::npos);
+    }
+    auto arc = pb;
+    arc.options.min_crossing_cos = 1e-6;
+    const auto sa = yams::api::make_case(arc);
+    CHECK(least_crossing_cos(sa) < 0.1);
+
+    pb.options.station_spacing = yams::api::StationSpacing::Normal;
+    const auto sn = yams::api::make_case(pb);
+    CHECK(least_crossing_cos(sn) > 0.99);
+    // the inlet and the outlet where they are
+    const auto &ga = *sa.gi->g, &gn = *sn.gi->g;
+    REQUIRE(ga.nRows() == gn.nRows());
+    const size_t ni = gn.nRows(), nj = gn.nCols();
+    for (size_t i : {size_t{0}, ni - 1})
+        for (size_t j = 0; j < nj; j++)
+        {
+            CHECK(gn(i, j).x == ga(i, j).x);
+            CHECK(gn(i, j).y == ga(i, j).y);
+        }
+    const auto res = yams::api::solve(pb);
+    CAPTURE(res.divergence);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    CHECK(res.mass_flow_error < 1e-3);
+}
+
+TEST_CASE("meridionalapi.crossover_stations_row")
+{
+    // The crossover with a vaned diffuser in its outgoing leg (edges by their
+    // feet): StationSpacing::Normal keeps the row's edges where ArcLength puts
+    // them, and moves the stations in between only.
+    auto pb = crossover(0.005, 0.004, 0.05, 0.1, 0.09);
+    pb.rows.push_back({.name = "S1", .rpm = 0., .blade_count = 17,
+                       .metal_angle = [](double m, double) { return (60. - 30. * m) * std::numbers::pi / 180.; },
+                       .le = yams::api::Station{.hub = 0.05, .shroud = 0.05},
+                       .te = yams::api::Station{.hub = 0.2, .shroud = 0.2}});
+    auto arc = pb;
+    arc.options.min_crossing_cos = 1e-6;
+    std::vector<yams::api::RowStations> ra, rn;
+    const auto sa = yams::api::make_case(arc, &ra);
+    pb.options.station_spacing = yams::api::StationSpacing::Normal;
+    const auto sn = yams::api::make_case(pb, &rn);
+    REQUIRE(ra.size() == 1u);
+    REQUIRE(rn.size() == 1u);
+    CHECK(ra[0].i_le == rn[0].i_le);
+    CHECK(ra[0].i_te == rn[0].i_te);
+    const auto &ga = *sa.gi->g, &gn = *sn.gi->g;
+    REQUIRE(ga.nRows() == gn.nRows());
+    bool hard_same = true, moved = false;
+    for (size_t i = 0; i < gn.nRows(); i++)
+    {
+        const bool hard = i == 0 || i == ra[0].i_le || i == ra[0].i_te || i + 1 == gn.nRows();
+        for (size_t j = 0; j < gn.nCols(); j++)
+        {
+            const bool same = gn(i, j).x == ga(i, j).x && gn(i, j).y == ga(i, j).y;
+            if (hard)
+                hard_same = hard_same && same;
+            else
+                moved = moved || !same;
+        }
+    }
+    CHECK(hard_same);
+    CHECK(moved);
+    // past the trailing edge (its feet at the same parameter on walls of
+    // different lengths: it leans, cos 0.85, and so do the stations next to it,
+    // over 3 of its chords) the stations cross the flow, through the bend
+    double c_bend = 2.;
+    for (size_t i = rn[0].i_te + 6; i < gn.nRows(); i++)
+        for (size_t j = 0; j < gn.nCols(); j++)
+            c_bend = std::min(c_bend, gn(i, j).cgp);
+    CHECK(c_bend > 0.99);
+    CHECK(least_crossing_cos(sa) < 0.1);
+    // the stations' feet downstream along each wall
+    for (size_t i = 1; i < gn.nRows(); i++)
+        for (size_t j : {size_t{0}, gn.nCols() - 1})
+        {
+            const double dz = gn(i, j).x - gn(i - 1, j).x, dr = gn(i, j).y - gn(i - 1, j).y;
+            CHECK(std::hypot(dz, dr) > 0.);
+        }
+}
