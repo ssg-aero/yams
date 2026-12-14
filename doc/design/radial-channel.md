@@ -340,18 +340,20 @@ en fin de struct.
       le long du carter extérieur, du sommet du coude jusqu'à la sortie.
     - C'est l'écoulement que le modèle donne à ce point de fonctionnement (courbure
       forte du coude, fluide parfait), pas la place des stations.
-- **Limite : angle vif ou coude serré** (revue verif-24, § 4).
+- **Limite : angle vif ou coude serré.**
   - Sur un angle vif d'un carter, ou un coude dont le rayon intérieur est petit devant
     la largeur (coude axial-radial sans congé), les tangentes des deux carters ne se
     font plus face à moins de 70°. `FootPairing` n'y trouve aucune paire : l'écart d
     y est interpolé d'une jambe à l'autre, et `min_advance` range les stations en
     éventail depuis l'angle intérieur. Le flux près du carter les traverse alors de
     biais.
-  - `Normal` y fait **pire** qu'`ArcLength`, et plus de stations aggravent le refus.
-    Coude vif à 90° (axial puis radial, carters de degré 1, largeur 50 mm) :
+  - `Normal` y fait **pire** qu'`ArcLength`, et plus de stations font en général
+    plus mal. Coude vif à 90° (axial puis radial, carters de degré 1, largeur 50 mm) :
     `ArcLength` 0,71 à 11 stations, 0,66 à 31, 0,65 à 61 ; `Normal` 0,85 à 11, 0,49 à
-    21, refusé à 31 (0,30) et à 61 (0,25).
-  - Avec un congé, l'écart se réduit puis s'inverse (verif-24) : `Normal` reste
+    21, 0,30 à 31 (refusé de 10⁻³ sous le seuil), 0,38 à 41, refusé à 61 (0,25). La
+    dégradation n'est donc pas strictement monotone : elle dépend de la place des
+    stations dans l'éventail.
+  - Avec un congé, l'écart se réduit puis s'inverse : `Normal` reste
     derrière avec un congé de 2 mm (0,46 contre 0,76), et passe devant dès 10 mm
     (0,78 contre 0,76 ; 0,86 contre 0,83 à 30 mm).
   - `FootPairing` note ces éventails : les tronçons de m sans paire sur plus de 1 % de

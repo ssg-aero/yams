@@ -2571,19 +2571,23 @@ TEST_CASE("meridionalapi.sharp_elbow_normal_stations")
 {
     // An axial-to-radial bend of sharp corners: around the shroud's inner corner the
     // walls' tangents do not face each other, StationSpacing::Normal's stations fan
-    // out of the corner, and the more stations the worse (cos 0.85 at 11, refused at
-    // 31 and 61). The refusal names the fan and its remedies; ArcLength takes it
-    // (cos 0.66).
+    // out of the corner, and more stations do worse (cos 0.85 at 11, 0.30 at 31,
+    // refused at 61; not strictly: 0.38 at 41). The refusal names the fan and its
+    // remedies; ArcLength takes it (cos 0.66).
     auto pb = sharp_elbow();
     pb.options.station_spacing = yams::api::StationSpacing::ArcLength;
     CHECK(least_crossing_cos(yams::api::make_case(pb)) > 0.6);
     pb.options.station_spacing = yams::api::StationSpacing::Normal;
     pb.options.n_stations = 11;
     CHECK(least_crossing_cos(yams::api::make_case(pb)) > 0.8);
-    for (size_t ns : {31, 61})
+    // at 31, under the threshold lowered (0.30 against ArcLength's 0.66)
+    pb.options.n_stations = 31;
+    pb.options.min_crossing_cos = 0.05;
+    CHECK(least_crossing_cos(yams::api::make_case(pb)) < 0.35);
+    pb.options.min_crossing_cos = 0.3;
+    // refused at 61
     {
-        CAPTURE(ns);
-        pb.options.n_stations = ns;
+        pb.options.n_stations = 61;
         try
         {
             yams::api::make_case(pb);
