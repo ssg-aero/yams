@@ -436,6 +436,61 @@ TEST_CASE("tests_curvature_solver.vtk_static_blades3" * doctest::skip(yams_tests
     }
 }
 
+namespace
+{
+    // A channel without blades nor rotation, from the tbs grids test_005 to
+    // test_007 (tests/data/README.md): the run converges before max_geom, the
+    // total temperature is kept along each stream line, the mass flow along the
+    // channel.
+    // test_007 (mixed) converges, in 307 iterations, and test_006 (span) in 264
+    // (max_geom 600, tol_rel_mf 1e-7; with clang -O3, -O0 and -ffp-contract=off
+    // alike): both are checked. test_006 did not converge before the stations'
+    // Vm was solved again when the secant failed (its residual oscillated about
+    // 0.1, some stations carrying up to ten times the inlet's mass flow).
+    // Known (2026-12-14), with a fixed or a local relaxation alike: test_005
+    // (stream) does not converge but carries its mass flow: the test divides its
+    // relaxation factor by 100 (gi.RF /= 100 on the case's GridInfo, 0.025 to
+    // 2.5e-4), its mean displacement then stays between 4e-5 and 5e-5, slowly
+    // rising, over 2000 iterations; at 0.025 it oscillates. Its convergence is a
+    // warning (WARN_FALSE: said the day it converges, then make it a check), its
+    // mass flow and the total temperature are checks; max_geom 300. A warning
+    // prints only the day its fault is gone, and ctest does not show it: run
+    // tests_curvaturesolver itself (-tc="*non_otrtho*") to see it.
+    struct KnownFaults
+    {
+        bool not_converged{false};
+        bool mass_flow{false};
+    };
+    void check_channel(const SolverCase<double> &sc, KnownFaults known = {})
+    {
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        const size_t iterations = sc.log.delta_pos_max.size();
+        double dTt = 0., dmf = 0.;
+        for (size_t i = 0; i < ni; i++)
+        {
+            for (size_t j = 0; j < nj; j++)
+                dTt = std::max(dTt, std::abs(g(i, j).Tt / g(0, j).Tt - 1.));
+            dmf = std::max(dmf, std::abs(compute_massflow(*sc.gi, i) / sc.inlet.Mf - 1.));
+        }
+        CAPTURE(iterations);
+        CAPTURE(dTt);
+        CAPTURE(dmf);
+        CHECK(dTt < 1e-9);
+        if (known.not_converged)
+            WARN_FALSE(sc.converged);
+        else
+        {
+            CHECK(sc.converged);
+            CHECK(iterations < sc.max_geom);
+        }
+        if (known.mass_flow)
+            WARN_FALSE(dmf < 1e-3);
+        else
+            CHECK(dmf < 1e-3);
+    }
+}
+
 TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::skip(yams_tests::data_missing("test_005.vts")))
 {
     using T = double;
@@ -476,7 +531,7 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::
             .Ts   = [](auto l_rel){return 300. +50. * std::sin( l_rel * std::numbers::pi );},
             .Vm_moy=Vm
         },
-        .max_geom = 2000,
+        .max_geom = 300,
         // .relocate = false
     };
 
@@ -493,6 +548,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::
         std::cout << "Time taken by meridian computation: "
              << duration.count() << " microseconds" << std::endl;
 
+
+        check_channel(solver_case, {.not_converged = true});
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_005.vts");
         #if YAMS_TESTS_PLOT
@@ -549,8 +606,13 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
             .Ts   = [](auto l_rel){return 300. +50. * std::sin( l_rel * std::numbers::pi );},
             .Vm_moy=Vm
         },
-        .max_geom = 5000
+        .max_geom = 600
     };
+    // At the default tol_rel_mf (1e-4), the stations' mass flow balance leaves
+    // the stream lines a noise floor of 0.6 times tol_rel_pos: the run converged
+    // (245 to 253 iterations), but on a thin margin. At 1e-7, the floor is 7e-4
+    // times the tolerance.
+    solver_case.tol_rel_mf = 1e-7;
 
 
     {        // shadowing
@@ -565,6 +627,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
         std::cout << "Time taken by meridian computation: "
              << duration.count() << " microseconds" << std::endl;
 
+
+        check_channel(solver_case);
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_006.vts");
         #if YAMS_TESTS_PLOT
@@ -638,6 +702,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_mixed_dir" * doctest::s
         std::cout << "Time taken by meridian computation: "
              << duration.count() << " microseconds" << std::endl;
 
+
+        check_channel(solver_case);
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_007.vts");
         #if YAMS_TESTS_PLOT

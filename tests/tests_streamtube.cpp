@@ -132,7 +132,8 @@ TEST_CASE("streamtube.rotor37")
 TEST_CASE("streamtube.invalid_flow")
 {
     // a choked meridional run is not a flow to analyse along its stream lines
-    auto pb = yams::tests::rotor37(180.);
+    // (vm_mean 227 m/s, 24.3 kg/s, beyond the rotor's choke)
+    auto pb = yams::tests::rotor37(227.);
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Choked);
     CHECK_THROWS_AS(yams::api::stream_tube(pb, res, 5), std::invalid_argument);

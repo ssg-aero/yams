@@ -463,6 +463,50 @@ struct BladeRow
     au plancher et converge (test).
   - Dans le solveur, c'est `BladeInfo::slip(l)` → σ (une `std::function`, vide sans
     glissement).
+  - **σ petit : le Vm des stations en aval du BF.** Sur la rangée à peine centrifuge
+    du test `wiesner_warning` (r₁/r₂ = 0,98, Z = 20, κ₂ = −20°), σ = 0,17 : Vu₂ ≈
+    Vm₂ tan κ₂, β ≈ −62° dans la rangée et le travail est presque nul. Le calcul
+    convergeait ou divergeait au hasard, à 0,5 % de débit près ou d'un nombre de
+    stations à l'autre (divergé à 39 et 47 stations, à −3, −2 et +5 % de débit, en
+    clang -O3, -O0, -ffp-contract=off, et sous Windows). Ce n'est pas le glissement
+    lui-même qui casse, mais la sécante de `compute_vm_distribution` sur les stations
+    25 et 26, juste en aval du BF : `eq_massflow` n'est pas une fonction pure de Vm
+    (chaque appel part de l'état que le précédent a laissé sur la station), et là, la
+    pente prise sur deux évaluations à 1/1024 m/s d'écart est du bruit, de signe et
+    de taille quelconques. Les pas partaient aux bornes (1e-3 et Vmi_max) et y
+    cyclaient pendant les 200 itérations : la station gardait une fraction de son
+    débit (32 kg/s sur 82 à l'itération 15), et le calcul divergeait quelques
+    itérations plus tard (Vm 200–340 m/s, Vu −540 m/s, β au plafond).
+    - Correction : une station que la sécante laisse non résolue est résolue de
+      nouveau depuis son premier Vm, en gardant un encadrement (le débit croît avec
+      Vm en subsonique) ; un pas de pente non positive ou hors de l'encadrement est
+      remplacé par le milieu, ou, avant que les deux bornes soient connues, par Vm
+      multiplié par le rapport des débits (dans un facteur 2). Une station que la
+      sécante résout garde ses pas au bit près.
+    - Mesure (41 stations par défaut, débit −5 à +5 % ; 31 à 51 stations) : avant,
+      8, 4 et 9 cas convergés sur 11 en débit selon le build, 8, 7 et 8 sur 11 en
+      stations ; après, les 22 convergent sur les trois builds, avec les mêmes
+      nombres d'itérations (317 à 330 en débit, 183 à 491 en stations).
+    - Les autres cas ne changent pas au bit près : sans glissement, σ donné, Wiesner
+      centrifuge (152 itérations en incompressible, 139 en compressible), gabarit de
+      tbf (474 en `Auto`, 261 en `ArcLength`, 257 sans les termes du gradient),
+      Rotor 37. Les exceptions sont les cas où la sécante échouait déjà : Rotor 37 à
+      vm 227 (`Choked` en 76 itérations, inchangé) en -O3 seulement, où l'écart reste
+      sous 5e-14 en relatif ; l'hélice à cône de moyeu avec les termes du gradient
+      méridien (meridional-gradient.md § 6), qui diverge plus tard (r0 = 0,07 à 51
+      stations : 596 à 2257 itérations selon le build au lieu de 280 ; r0 = 0,05 :
+      205 au lieu de 204). Le test `meridional_gradient_auto_rerun` passe donc à 61
+      stations, où la divergence ne dépend pas du build (234 itérations).
+    - Gains, là où la sécante échouait : la grille tbs `test_006` (sans aube)
+      converge, en 264 itérations à `tol_rel_mf` = 1e-7, et garde son débit (7e-7) ;
+      elle oscillait autour de 0,1, certaines stations portant jusqu'à dix fois le
+      débit d'entrée. Le canal et le rotor de base des tests Python convergent (193
+      itérations à `tol_rel_mf` = 1e-7 et 211 ; non convergés à 120 et 500 avant).
+    - **Point ouvert :** la correction se prémunit de la non-pureté d'`eq_massflow`
+      sans la supprimer. Sur `wiesner_warning`, la reprise est le chemin normal (3 à
+      15 stations par calcul). Une suite propre prendrait la pente de la sécante
+      depuis un même état restauré de la station (Vm, β retardé, propriétés du gaz),
+      pour que les deux évaluations ne diffèrent que par vmi.
 - **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
   agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
   équivalente) pourra venir plus tard par `BladeInfo::tb`.

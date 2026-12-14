@@ -32,7 +32,6 @@ def config_solver(state, solver_case):
 ])
 
 
-@pytest.mark.xfail(reason="known failure on master: result off the expected value", strict=False)
 def test_solve_base_channel(channel2, state, expected):
     crv_lst = channel2
     knots = crv_lst[1].knots()
@@ -46,9 +45,20 @@ def test_solve_base_channel(channel2, state, expected):
     solver_case = yams.SolverCase()
     solver_case.gi = yams.make_grid_info(sgrid)
     config_solver(state, solver_case)
+    # With the default tol_rel_mf (1e-4), the stations' mass flow balance leaves
+    # the stream lines a noise floor of 1.3e-5 to 2.5e-5 in mean relative
+    # position, at or above tol_rel_pos (1e-5): the case converged only when the
+    # noise dipped under it (279 iterations with clang -O3 on arm64, 1539 with
+    # -ffp-contract=off, past max_geom on Linux x86_64; never at nu 32 or 34).
+    # At 1e-7, the floor is 2.4e-8: 187 to 202 iterations for nu 26 to 34 and
+    # nv 17 to 25, with -O3, -O0 and -ffp-contract=off alike.
+    solver_case.tol_rel_mf = 1e-7
 
     yams.curvature_solver(solver_case)
 
+    # did not converge before the stations' Vm was solved again when the secant
+    # failed (stopped at 120 iterations)
+    assert solver_case.converged
     assert solver_case.gi.g(0,0).Tt == approx( solver_case.gi.g(ni-1,0).Tt )
     assert solver_case.gi.g(0,int(nj/2)).Vm > solver_case.gi.g(ni-1,int(nj/2)).Vm *expected["ral"]
     assert solver_case.gi.g(0,int(nj/2)).Tt == approx( solver_case.gi.g(ni-1,int(nj/2)).Tt )
@@ -143,7 +153,6 @@ def test_solve_base_stator(channel2,state, expected):
 ])
 
 
-@pytest.mark.xfail(reason="known failure on master: phi off psi(l) by about 1e-5", strict=False)
 def test_solve_base_rotor(channel4,state, expected):
     crv_lst = channel4
     knots = crv_lst[1].knots()
@@ -170,6 +179,11 @@ def test_solve_base_rotor(channel4,state, expected):
 
     yams.curvature_solver(solver_case)
 
+    # did not converge before the stations' Vm was solved again when the secant
+    # failed. Its residual has no floor at the default tol_rel_mf (it goes on
+    # down to 1e-9): 204 to 211 iterations with -O3, -O0 and -ffp-contract=off,
+    # 123 to 334 for nu 26 to 34, nv 17 to 25 and relax_factor 0.03 to 0.08
+    assert solver_case.converged
     for j in range(nj):
         l   = solver_case.gi.g(i2,j).l / solver_case.gi.g(i2,nj-1 ).l
         U   = solver_case.gi.g(i2,j).y * blade_info.omg

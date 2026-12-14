@@ -56,6 +56,10 @@ namespace yams
         /// largest value (std::numeric_limits<T>::max()) updates it at every
         /// iteration, which also saves about a tenth of the iterations.
         T rho_update_residual = 1e-2;
+        /// Stream lines' relocation, Newton on a station's cumulated mass flow q(u),
+        /// u the relative span: it stops on its step in u under tol_newtow_mf_u, or
+        /// on its residual under tol_newtow_mf_f (kg/s), held to tol_newtow_mf_u
+        /// times the mass flow for a small one
         T tol_newtow_mf_f = 1e-5;
         T tol_newtow_mf_u = 1e-6;
         size_t vm_distribution_max_count =200;
@@ -160,11 +164,12 @@ namespace yams
         bool mf_uniform = false;
         bool use_meridional_grad=false;
         /// Called after each geometric iteration with (iteration, delta_pos_max, delta_pos_moy);
-        /// returning false stops the computation (cancelled = true).
+        /// returning false stops the computation (cancelled = true, unless that
+        /// iteration converged).
         std::function<bool(size_t, T, T)> on_iteration;
         /// Set by curvature_solver: stream lines positions converged within tol_rel_pos
         bool converged = false;
-        /// Set by curvature_solver: stopped by on_iteration
+        /// Set by curvature_solver: stopped by on_iteration before converging
         bool cancelled = false;
         /// Set by curvature_solver: the stream lines could no longer be relocated
         /// (they cross or coincide on a station, or their positions or residuals are

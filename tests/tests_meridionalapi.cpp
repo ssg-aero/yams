@@ -87,6 +87,172 @@ TEST_CASE("meridionalapi.cancel")
     REQUIRE(res.iterations == 3);
 }
 
+TEST_CASE("meridionalapi.cancel_on_converged_iteration")
+{
+    // a progress returning false at the very iteration that converges: the run
+    // did converge, its status says so, not Cancelled
+    const auto pb = annulus_rotor();
+    const double tol = pb.options.tol_rel_pos;
+    size_t calls = 0;
+    auto res = yams::api::solve(pb, [&calls, tol](size_t, double, double r_moy)
+                                {
+                                    ++calls;
+                                    return !(r_moy < tol);
+                                });
+    CHECK(res.status == yams::api::Status::Converged);
+    CHECK(res.iterations == calls);
+    CHECK(res.iterations < pb.options.max_geom);
+    CHECK_FALSE(res.solver_case.cancelled);
+}
+
+TEST_CASE("meridionalapi.small_mass_flow")
+{
+    // The rotor annulus scaled down a thousand times (its blade speeds kept): its
+    // mass flow is a millionth, 8.5e-5 kg/s, and its stream lines must lie where
+    // the full size's do, relative to the span. The relocation's Newton used to
+    // stop on an absolute residual of 1e-5 kg/s, 12 % of that mass flow: the
+    // stream lines were 8.9e-5 of the span off.
+    auto scaled = [](double s)
+    {
+        auto pb = annulus_rotor();
+        pb.hub = straight(0., 0.5 * s, s, 0.5 * s);
+        pb.shroud = straight(0., s, s, s);
+        pb.rows[0].z_le *= s;
+        pb.rows[0].z_te *= s;
+        pb.rows[0].rpm /= s;
+        return pb;
+    };
+    const auto full = yams::api::solve(scaled(1.));
+    const auto small = yams::api::solve(scaled(1e-3));
+    REQUIRE(full.status == yams::api::Status::Converged);
+    REQUIRE(small.status == yams::api::Status::Converged);
+    CHECK(small.solver_case.inlet.Mf == doctest::Approx(1e-6 * full.solver_case.inlet.Mf).epsilon(1e-9));
+    const auto &gf = *full.solver_case.gi->g, &gs = *small.solver_case.gi->g;
+    double off = 0.;
+    for (size_t i = 0; i < gf.nRows(); i++)
+        for (size_t j = 0; j < gf.nCols(); j++)
+            off = std::max(off, std::abs(gs(i, j).y / 1e-3 - gf(i, j).y) / 0.5);
+    CAPTURE(off);
+    CHECK(off < 1e-5);
+}
+
+TEST_CASE("meridionalapi.inlet_vm_mean")
+{
+    // vm_mean is the inlet's mean meridional velocity: the mass flow at the
+    // static density there (it was the density at Vm = 0, 10 % more mass flow
+    // and a mean Vm of 171 m/s at 150), the given totals kept, with and without
+    // swirl
+    for (double vm : {50., 150.})
+        for (double vu : {0., 100.})
+        {
+            CAPTURE(vm);
+            CAPTURE(vu);
+            yams::api::Problem pb;
+            pb.hub = straight(0., 0.5, 1., 0.5);
+            pb.shroud = straight(0., 1.0, 1., 1.0);
+            pb.inlet.vm_mean = vm;
+            pb.inlet.Vu = [vu](double) { return vu; };
+            pb.options.n_stations = 11;
+            const auto sc = yams::api::make_case(pb);
+            // the mass flow: rho_s vm_mean over the annulus
+            const double cp = pb.gas.cp, R = pb.gas.R, ga = pb.gas.gamma();
+            const double Tt = 288.15, Pt = 1.01325e5;
+            const double Ts = Tt - (vm * vm + vu * vu) / (2. * cp), Ps = Pt * std::pow(Ts / Tt, ga / (ga - 1.));
+            CHECK(sc.inlet.Mf == doctest::Approx(Ps / R / Ts * vm * std::numbers::pi * 0.75).epsilon(1e-6));
+            if (vm == 50. && vu == 100.)
+                continue; // does not converge, with or without this (uniform swirl at a low Vm)
+            const auto res = yams::api::solve(pb);
+            REQUIRE(res.status == yams::api::Status::Converged);
+            const auto &g = *res.solver_case.gi->g;
+            const size_t nj = g.nCols();
+            // the inlet's mean Vm over its area, and its totals
+            double vm_r = 0., r = 0.;
+            for (size_t j = 1; j < nj; j++)
+            {
+                const double dl = g(0, j).l - g(0, j - 1).l;
+                vm_r += 0.5 * (g(0, j).Vm * g(0, j).y + g(0, j - 1).Vm * g(0, j - 1).y) * dl;
+                r += 0.5 * (g(0, j).y + g(0, j - 1).y) * dl;
+            }
+            // with swirl, Vm is not uniform (radial equilibrium) nor the density
+            // with it: 150.42 at 150 (it was 172.47)
+            CHECK(vm_r / r == doctest::Approx(vm).epsilon(vu > 0. ? 5e-3 : 1e-4));
+            // the totals given (Pt 1 Pa over with swirl, as before)
+            for (size_t j = 0; j < nj; j++)
+            {
+                CHECK(g(0, j).Tt == doctest::Approx(Tt).epsilon(1e-9));
+                CHECK(g(0, j).Pt == doctest::Approx(Pt).epsilon(2e-5));
+            }
+        }
+    // the velocity takes all the total enthalpy: refused, said so
+    yams::api::Problem pb;
+    pb.hub = straight(0., 0.5, 1., 0.5);
+    pb.shroud = straight(0., 1.0, 1., 1.0);
+    pb.inlet.vm_mean = 600.;
+    pb.inlet.Vu = [](double) { return 500.; };
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Ts <= 0 accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("inlet static temperature") != std::string::npos);
+        CHECK(m.find("is not positive") != std::string::npos);
+        CHECK(m.find("lower vm_mean") != std::string::npos);
+    }
+    pb.inlet.vm_mean = 10.;
+    pb.inlet.Vu = [](double) { return 800.; }; // the swirl alone
+    CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    pb.inlet.mass_flow = 10.;
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Ts <= 0 accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        // the mass flow's Vm is not known yet: only the swirl to lower
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("lower the swirl") != std::string::npos);
+        CHECK(m.find("lower vm_mean") == std::string::npos);
+    }
+
+    // vm_mean past Mach 1 at the inlet (absolute; the mass flux peaks at the
+    // meridional Mach number 1, a margin with swirl): its mass flow would be that of a lower,
+    // subsonic velocity (the mass flux rho Vm decreases past it), refused
+    pb.inlet.mass_flow.reset();
+    for (auto [vm, vu, refused] : {std::tuple{300., 0., false}, {300., 100., true}, {400., 0., true}, {760., 0., true}})
+    {
+        CAPTURE(vm);
+        CAPTURE(vu);
+        pb.inlet.vm_mean = vm;
+        pb.inlet.Vu = [vu](double) { return vu; };
+        if (!refused)
+        {
+            CHECK_NOTHROW(yams::api::make_case(pb));
+            continue;
+        }
+        try
+        {
+            yams::api::make_case(pb);
+            FAIL("vm_mean past Mach 1 accepted");
+        }
+        catch (const std::invalid_argument &e)
+        {
+            const std::string m = e.what();
+            CAPTURE(m);
+            CHECK(m.find("reaches the speed of sound") != std::string::npos);
+            CHECK(m.find("lower, subsonic velocity") != std::string::npos);
+        }
+    }
+    // the same velocity as a mass flow is the solver's to hold (Choked)
+    pb.inlet.mass_flow = 100.;
+    CHECK_NOTHROW(yams::api::make_case(pb));
+}
+
 TEST_CASE("meridionalapi.invalid_problems")
 {
     auto pb = annulus_rotor();
@@ -772,12 +938,12 @@ TEST_CASE("meridionalapi.balance_massflow_not_finite")
     {
         CAPTURE(scale);
         set_q(scale);
-        REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
+        REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3), yams::SolverDivergence);
     }
     // one inner value not finite
     set_q(1.);
     g(3, nj / 2).q = std::numeric_limits<double>::quiet_NaN();
-    REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3, 1e-6), yams::SolverDivergence);
+    REQUIRE_THROWS_AS(yams::balance_massflow(sc, 3), yams::SolverDivergence);
 }
 
 TEST_CASE("meridionalapi.local_relaxation")
@@ -809,7 +975,10 @@ TEST_CASE("meridionalapi.local_relaxation")
     {
         const auto &pf = gf(gf.nRows() - 1, j), &pc = gc(gc.nRows() - 1, j);
         CHECK(pf.y == doctest::Approx(pc.y).epsilon(2e-3));
-        CHECK(pf.Vm == doctest::Approx(pc.Vm).epsilon(1e-2));
+        // at the hub, Vm differs by 0.8 to 1.5 % between the two grids depending on
+        // where each run stops converging (as much before vm_mean's mass flow took
+        // the static density): 2 %
+        CHECK(pf.Vm == doctest::Approx(pc.Vm).epsilon(2e-2));
         CHECK(pf.Tt == doctest::Approx(pc.Tt).epsilon(1e-4));
     }
 
@@ -1177,11 +1346,12 @@ TEST_CASE("meridionalapi.rotor37")
 
 TEST_CASE("meridionalapi.rotor37_high_flow")
 {
-    // A fifth more mass flow (mean inlet Vm 180 m/s), beyond the choke of the
+    // A fifth more mass flow (mean inlet Vm 227 m/s, 24.3 kg/s: vm_mean 180 when
+    // its mass flow took the density at Vm = 0; 180 is now 21.1), beyond the choke of the
     // rotor: the solver holds Vm at the sonic limit at some points. The stream
     // lines settle because the density follows the flow from the first
     // iteration, and the run says the flow is choked, not converged.
-    auto pb = yams::tests::rotor37(180.);
+    auto pb = yams::tests::rotor37(227.);
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Choked);
     CHECK(res.sonic_points > 0);
@@ -1277,8 +1447,9 @@ TEST_CASE("meridionalapi.mass_flow")
             CHECK(h(i, j).Pt == doctest::Approx(g(i, j).Pt).epsilon(1e-4));
             CHECK(h(i, j).y == doctest::Approx(g(i, j).y).epsilon(1e-4));
         }
-    // vm_mean 150 m/s is 20.29 kg/s; the same 143 iterations either way, with clang on arm64
-    CHECK(mf == doctest::Approx(20.29).epsilon(1e-3));
+    // vm_mean 150 m/s is 18.37 kg/s at the inlet's static density (20.29 when it
+    // took the density at Vm = 0); 118 iterations either way, with clang on arm64
+    CHECK(mf == doctest::Approx(18.373).epsilon(1e-3));
     CHECK(by_mf.mass_flow_error < 1e-3);
     CHECK(by_mf.iterations <= by_vm.iterations + 5);
 
@@ -1823,6 +1994,32 @@ TEST_CASE("meridionalapi.wiesner_warning")
     CAPTURE(res.divergence);
     REQUIRE(res.status == yams::api::Status::Converged);
     CHECK(wiesner(res) == 1);
+    // Wiesner's sigma is 0.17 here (r1 / r2 = 0.98): the stations downstream of
+    // the trailing edge solved their Vm by a secant whose slope was noise, and the
+    // run converged or diverged by chance, within 0.5 % of mass flow or from one
+    // number of stations to the next (it diverged at 39 and 47 stations, at -3,
+    // -2 and +5 % of mass flow, with clang -O3, -O0 or -ffp-contract=off, and on
+    // Windows): converged now, a station the secant leaves unsolved solved again,
+    // safeguarded (compute_vm_distribution)
+    const double mf = res.solver_case.inlet.Mf;
+    for (size_t ns : {39, 47})
+    {
+        CAPTURE(ns);
+        auto p = pb;
+        p.options.n_stations = ns;
+        const auto r = yams::api::solve(p);
+        CAPTURE(r.divergence);
+        CHECK(r.status == yams::api::Status::Converged);
+    }
+    for (double k : {-3., -2., 5.})
+    {
+        CAPTURE(k);
+        auto p = pb;
+        p.inlet.mass_flow = mf * (1. + k / 100.);
+        const auto r = yams::api::solve(p);
+        CAPTURE(r.divergence);
+        CHECK(r.status == yams::api::Status::Converged);
+    }
     // a given factor: no warning
     pb.rows[0].slip = yams::api::Slip{[](double) { return 0.9; }};
     const auto given = yams::api::solve(pb);
@@ -2207,8 +2404,8 @@ namespace
 TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
 {
     // An axial channel with a hub cone: Auto takes the terms (its initial grid at
-    // cos(phi + gamma) 0.74), and converges with them at 31 stations (2674
-    // iterations, 2957 without).
+    // cos(phi + gamma) 0.74), and converges with them at 31 stations (2700
+    // iterations, 3024 without).
     const auto res = yams::api::solve(propeller_hub_cone(0.05, 31));
     CAPTURE(res.divergence);
     REQUIRE(res.status == yams::api::Status::Converged);
@@ -2219,26 +2416,29 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_hub_cone")
 
 TEST_CASE("meridionalapi.meridional_gradient_auto_rerun")
 {
-    // With the cone from 0.07, at 51 stations, the terms make the propeller
-    // diverge from its leading edge's close stations (195 iterations,
-    // doc/design/meridional-gradient.md, 6): Auto runs it again without them,
-    // warned, here stopped at max_geom. The second run is Off's to the bit: the
-    // initial state is made again. On returns the divergence as it is.
-    auto pb = propeller_hub_cone(0.07, 51);
-    pb.options.max_geom = 400;
+    // With the cone from 0.07, at 61 stations, the terms make the propeller
+    // diverge from its leading edge's close stations (doc/design/meridional-
+    // gradient.md, 6; at 234 iterations with clang -O3, -O0 and
+    // -ffp-contract=off alike; at 51 stations it ranged from 596 to 2257 with the
+    // build): Auto runs it again without them, warned, here stopped at max_geom.
+    // The second run is Off's to the bit: the initial state is made again. On
+    // returns the divergence as it is.
+    constexpr size_t max_geom = 500;
+    auto pb = propeller_hub_cone(0.07, 61);
+    pb.options.max_geom = max_geom;
     std::vector<size_t> its;
     const auto res = yams::api::solve(pb, [&its](size_t it, double, double) { its.push_back(it); return true; });
     CAPTURE(res.divergence);
     CHECK(res.status == yams::api::Status::NotConverged);
-    CHECK(res.iterations == 400u);
+    CHECK(res.iterations == max_geom);
     CHECK_FALSE(res.solver_case.use_meridional_grad);
     REQUIRE_FALSE(res.warnings.empty());
     CHECK(res.warnings[0].find("diverged with the meridional gradient's terms") != std::string::npos);
     CHECK(res.warnings[0].find("run again without them") != std::string::npos);
     // the progress counts on through the second run: never back
-    REQUIRE(its.size() > 400u);
+    REQUIRE(its.size() > max_geom);
     CHECK(std::ranges::is_sorted(its));
-    CHECK(its.back() > 400u);
+    CHECK(its.back() > max_geom);
 
     auto po = pb;
     po.options.meridional_gradient = yams::api::MeridionalGradient::Off;
@@ -2266,8 +2466,9 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_rerun_callback")
     // once, between the first run's last Progress call and the second run's first,
     // with the first run's iterations, its divergence and the second run's max_geom.
     using yams::api::RerunInfo;
-    auto pb = propeller_hub_cone(0.07, 51);
-    pb.options.max_geom = 400;
+    constexpr size_t max_geom = 500;
+    auto pb = propeller_hub_cone(0.07, 61);
+    pb.options.max_geom = max_geom;
     std::vector<size_t> its; // Progress's iterations; 0 marks on_rerun
     std::vector<RerunInfo> reruns;
     const auto res = yams::api::solve(
@@ -2279,7 +2480,7 @@ TEST_CASE("meridionalapi.meridional_gradient_auto_rerun_callback")
     const auto &r = reruns[0];
     CHECK(r.first_status == yams::api::Status::Diverged);
     CHECK_FALSE(r.divergence.empty());
-    CHECK(r.max_iterations == 400u);
+    CHECK(r.max_iterations == max_geom);
     CHECK(res.warnings[0].find(r.divergence) != std::string::npos);
     // n_first is the number of Progress calls before the rerun, the last one's
     // iteration, and the second run starts at n_first + 1
@@ -2315,8 +2516,8 @@ TEST_CASE("meridionalapi.meridional_gradient_rerun_callback_not_called")
     CHECK(auto_ok.solver_case.use_meridional_grad);
     CHECK(n == 0u);
 
-    auto pb = propeller_hub_cone(0.07, 51);
-    pb.options.max_geom = 400;
+    auto pb = propeller_hub_cone(0.07, 61);
+    pb.options.max_geom = 500;
     pb.options.meridional_gradient = yams::api::MeridionalGradient::On;
     const auto on = yams::api::solve(pb, go, count);
     CHECK(on.status == yams::api::Status::Diverged);

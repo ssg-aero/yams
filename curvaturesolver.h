@@ -183,8 +183,10 @@ namespace yams
             });
     }
 
-    template <typename T>
-    auto compute_massflow(const GridInfo<T> &gi, int i)
+    /// The mass flow through station i of a state of its points, point(j) giving
+    /// that of point j (Vm, rho, ...; the grid's geometry), the blockage KD applied
+    template <typename T, typename Point>
+    auto compute_massflow(const GridInfo<T> &gi, int i, Point &&point)
     {
         const auto &g = *gi.g;
         auto nj = g.nCols();
@@ -192,13 +194,20 @@ namespace yams
         auto mf = 0.;
         for (auto j = 1; j < nj; j++)
         {
-            const auto &gp = g(i, j);
-            const auto &gpp= g(i, j -1); 
+            const auto &gp = point(j);
+            const auto &gpp= point(j - 1);
             mf += (f_mf(gp) + f_mf(gpp)) * (gp.l - gpp.l) * 0.5;
         }
         size_t j_mean_line = std::round(nj / 2.);
         auto m_rel = g(i, j_mean_line).m / g(ni-1, j_mean_line).m;
         return mf * (1. - gi.KD(m_rel));
+    }
+
+    /// The mass flow through station i of the grid
+    template <typename T>
+    auto compute_massflow(const GridInfo<T> &gi, int i)
+    {
+        return compute_massflow(gi, i, [&g = *gi.g, i](size_t j) -> const auto & { return g(i, j); });
     }
 
     template <typename T>
@@ -667,7 +676,7 @@ namespace yams
     }
 
     template <typename T>
-    auto balance_massflow(SolverCase<T> &solver_case, int i, T tol_mf)
+    auto balance_massflow(SolverCase<T> &solver_case, int i)
     {
         auto i_ref = solver_case.mf_ref_span;
         if(!solver_case.mf_uniform && i==i_ref)
@@ -718,8 +727,13 @@ namespace yams
                           (bld.mode == MeridionalBladeMode::DIRECT || bld.mode == MeridionalBladeMode::DESIGN_BETA_OUT);
         }
         auto RF = station_relaxation(gi, static_cast<size_t>(i), blade_angle);
-        auto tol_f = gi.tol_newtow_mf_f;
+        // Newton stops on its step in u, relative to the span (tol_newtow_mf_u),
+        // or on its residual in mass flow: an absolute tol_newtow_mf_f would leave
+        // a small machine's stream lines far off (1e-5 kg/s is 12 % of 8.5e-5), so
+        // the residual is also held to the step's accuracy, tol_u times the mass
+        // flow (q goes from 0 to Mf as u from 0 to 1): unchanged over 10 kg/s
         auto tol_u = gi.tol_newtow_mf_u;
+        auto tol_f = std::min(gi.tol_newtow_mf_f, tol_u * solver_case.inlet.Mf);
 
         auto count = nj-1;
         auto [u1, u2] = f_Q.bounds();
@@ -770,18 +784,61 @@ namespace yams
         auto mf_    = 0., mf_pre = 0.; // mf shall allways be strictly positive
         int count   = 0;
         auto max_count = solver_case.gi->vm_distribution_max_count;
-        while (err_mf > tol_rel_mf && count < max_count)
+        // The secant takes its slope from two evaluations eps apart, but
+        // eq_massflow is not a pure function of vmi: each call starts from the
+        // station's state the last one left (gas properties, the lagged flow
+        // angle). Where that state weighs (downstream of a trailing edge with a
+        // large slip, Wiesner's at sigma 0.16), the slope can be noise of any sign
+        // and size, and the steps flew to the bounds and cycled there for all of
+        // max_count: the station kept a fraction of its mass flow, and the run
+        // diverged a few iterations later. A station the plain secant leaves
+        // unsolved is solved again from its first vmi, safeguarded: the mass flow
+        // increases with vmi (subsonic), the values tried bracket the solution (lo
+        // carrying less, hi more), and a step whose slope is not positive or that
+        // leaves the bracket is replaced by the bracket's midpoint, or, before both
+        // ends are known, by vmi scaled by the mass flow's ratio (within a factor
+        // 2). A station the plain secant solves keeps its steps, bit for bit.
+        const T vmi_first = vmi;
+        for (bool safe : {false, true})
         {
-            if(i==0 && solver_case.inlet.mode == MeridionalBC::INLET_Mf_Tt_Pt_Vu)
+            if (safe)
             {
-                apply_bc(solver_case);
+                if (!(err_mf > tol_rel_mf))
+                    break;
+                vmi = vmi_first;
+                err_mf = tol_rel_mf * 10.;
+                count = 0;
             }
-            mf_pre = eq_massflow(vmi - eps, solver_case, i, integrate);
-            mf_ = eq_massflow(vmi, solver_case, i, integrate);
-            vmi = vmi - eps * (mf_ - mf) / (mf_ - mf_pre);
-            vmi = fmin(fmax(1e-3,vmi),Vmi_max); // TODO improve test
-            err_mf = fabs(mf_ - mf) / mf;
-            count++;
+            T lo{}, hi = std::numeric_limits<T>::infinity();
+            while (err_mf > tol_rel_mf && count < max_count)
+            {
+                if(i==0 && solver_case.inlet.mode == MeridionalBC::INLET_Mf_Tt_Pt_Vu)
+                {
+                    apply_bc(solver_case);
+                }
+                mf_pre = eq_massflow(vmi - eps, solver_case, i, integrate);
+                mf_ = eq_massflow(vmi, solver_case, i, integrate);
+                auto next = vmi - eps * (mf_ - mf) / (mf_ - mf_pre);
+                if (safe)
+                {
+                    if (mf_ < mf)
+                        lo = std::max(lo, vmi);
+                    else if (mf_ >= mf)
+                        hi = std::min(hi, vmi);
+                    if (!(mf_ - mf_pre > 0.) || !(next > lo && next < hi))
+                    {
+                        if (lo > 0. && std::isfinite(hi))
+                            next = 0.5 * (lo + hi);
+                        else if (mf_ > 0. && std::isfinite(mf_))
+                            next = std::clamp(vmi * mf / mf_, 0.5 * vmi, 2. * vmi);
+                        else
+                            next = 2. * vmi;
+                    }
+                }
+                vmi = fmin(fmax(1e-3,next),Vmi_max); // TODO improve test
+                err_mf = fabs(mf_ - mf) / mf;
+                count++;
+            }
         }
         if (verbose)
         {
@@ -1218,7 +1275,7 @@ namespace yams
            detail::par_for(ni,
                 [&](const auto &i)
                 {
-                    delta_pos_array[i] = balance_massflow(solver_case, i, tol_rel_mf * solver_case.mf[i]) / g(i,nj-1).l;
+                    delta_pos_array[i] = balance_massflow(solver_case, i) / g(i,nj-1).l;
                 }
            );
             // // apply boundary conditions if static conditions
@@ -1273,9 +1330,11 @@ namespace yams
               solver_case.divergence = e.what();
               break;
           }
+            // the callback sees every iteration, the last too; a stop asked at the
+            // iteration that converged leaves the run converged, not cancelled
             if (solver_case.on_iteration && !solver_case.on_iteration(count_geom, delta_pos_max, delta_pos_moy))
             {
-                solver_case.cancelled = true;
+                solver_case.cancelled = !converged;
                 break;
             }
         }
