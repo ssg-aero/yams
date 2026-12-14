@@ -436,7 +436,41 @@ TEST_CASE("tests_curvature_solver.vtk_static_blades3" * doctest::skip(yams_tests
     }
 }
 
-TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::skip(yams_tests::data_missing("test_005.vts")))
+namespace
+{
+    // A channel without blades nor rotation, from the tbs grids test_005 to
+    // test_007 (tests/data/README.md): the run converges before max_geom, the
+    // total temperature is kept along each stream line, the mass flow along the
+    // channel.
+    // Known (2026-12-14): only test_007 (mixed) converges, in 307 iterations.
+    // On test_005 (stream) and test_006 (span) the residual oscillates about 0.1
+    // and stations carry up to ten times the inlet's mass flow, with a fixed or
+    // a local relaxation alike: those two cases are may_fail, max_geom 300 (it
+    // was 5000 for test_006, 80 s).
+    void check_channel(const SolverCase<double> &sc)
+    {
+        const auto &g = *sc.gi->g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        const size_t iterations = sc.log.delta_pos_max.size();
+        double dTt = 0., dmf = 0.;
+        for (size_t i = 0; i < ni; i++)
+        {
+            for (size_t j = 0; j < nj; j++)
+                dTt = std::max(dTt, std::abs(g(i, j).Tt / g(0, j).Tt - 1.));
+            dmf = std::max(dmf, std::abs(compute_massflow(*sc.gi, i) / sc.inlet.Mf - 1.));
+        }
+        CAPTURE(iterations);
+        CAPTURE(dTt);
+        CAPTURE(dmf);
+        CHECK(sc.converged);
+        CHECK(iterations < sc.max_geom);
+        CHECK(dTt < 1e-9);
+        CHECK(dmf < 1e-3);
+    }
+}
+
+TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::skip(yams_tests::data_missing("test_005.vts"))
+          * doctest::may_fail())
 {
     using T = double;
     using namespace std::chrono;
@@ -476,7 +510,7 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::
             .Ts   = [](auto l_rel){return 300. +50. * std::sin( l_rel * std::numbers::pi );},
             .Vm_moy=Vm
         },
-        .max_geom = 2000,
+        .max_geom = 300,
         // .relocate = false
     };
 
@@ -494,6 +528,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::
              << duration.count() << " microseconds" << std::endl;
 
 
+        check_channel(solver_case);
+
         auto structuredGrid = write_vtk_grid(g,out_path+"test_005.vts");
         #if YAMS_TESTS_PLOT
         {
@@ -509,7 +545,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_stream_dir" * doctest::
     }
 }
 
-TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::skip(yams_tests::data_missing("test_006.vts")))
+TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::skip(yams_tests::data_missing("test_006.vts"))
+          * doctest::may_fail())
 {
     using T = double;
     using namespace std::chrono;
@@ -549,7 +586,7 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
             .Ts   = [](auto l_rel){return 300. +50. * std::sin( l_rel * std::numbers::pi );},
             .Vm_moy=Vm
         },
-        .max_geom = 5000
+        .max_geom = 300
     };
 
 
@@ -565,6 +602,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_span_dir" * doctest::sk
         std::cout << "Time taken by meridian computation: "
              << duration.count() << " microseconds" << std::endl;
 
+
+        check_channel(solver_case);
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_006.vts");
         #if YAMS_TESTS_PLOT
@@ -638,6 +677,8 @@ TEST_CASE("tests_curvature_solver.vtk_non_otrtho_channel_mixed_dir" * doctest::s
         std::cout << "Time taken by meridian computation: "
              << duration.count() << " microseconds" << std::endl;
 
+
+        check_channel(solver_case);
 
         auto structuredGrid = write_vtk_grid(g,out_path+"test_007.vts");
         #if YAMS_TESTS_PLOT

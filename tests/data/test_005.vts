@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<VTKFile type="StructuredGrid" version="0.1" byte_order="LittleEndian" header_type="UInt32" compressor="vtkZLibDataCompressor">
+  <StructuredGrid WholeExtent="0 29 0 10 0 0">
+    <Piece Extent="0 29 0 10 0 0"                                                     >
+      <PointData>
+      </PointData>
+      <CellData>
+      </CellData>
+      <Points>
+        <DataArray type="Float32" Name="Points" NumberOfComponents="3" format="appended" RangeMin="0.5"                  RangeMax="1.4142135624"         offset="0"                   />
+      </Points>
+    </Piece>
+  </StructuredGrid>
+  <AppendedData encoding="base64">
+   _AQAAAACAAAB4DwAAcgUAAA==eJxN131UDXkcx/HbIz3aFIqIvVSSpBLVmZk8Fbvtai/Lyi1hu+SQRbt5yLZyrSXaPO7WqhN5jg2RZ1LrWSxx2Ohw0JIoCldSVt2d923+mHmd3/nN9ze/z5wz3zMKRcshNZ8uCTaCwavwvrulrcZtRNniKm/RMGc0VnomiK3qYG1FVqt792KdX1GrOqV4uraiVU0dro41lVo9D95h11EyrNUNTzriJhnW9cadJwVgnd8QfKPt5/jjvvCqvWo8XRuDQ7+Jwx/3jhWKn1pZoSi5bN3iaxddBNmOgVnYtukp3ubYRZT9pFLCV2qn4Nz0Jbjo5jq8a89WvNmjAPf67SyeY3ILL5/1GE+7ozOMK00l2UPGW+N7qQ548l/O+EJ9T7w8uC9+cnAAjowQcWXfUJziHY6HTh6P7Yon49eqGbjG7gfcnLPBCkVGulOLb43zEWTH+OfhgnZGouzFde54TcgoXNU2Hg/PTMGHZ27EV7/fjc3OH8Oj6y9iP48yvD2iEu9Z8RYry00k6sdb4U7W9ljK6Yz7B36KS+t644OWPrg4KRA3qYbiGG0Yfms/Fh8yisY5X0zHx3XxuDlngxUKjca1xeWPhgmy9/sU4phsa1G2+oo/FnKisLZdMr6XvRbnmW3Br4V8HBtzGi+ecNUwJ7wcnx1ehWsD6vGJDSaS7H5plnjUcjvcNdkRpy9wwd22u+IlE72wx1Z/bD9PwtLtEXjPGRWOCo7EqhHT8C/lc3FzzgYrFL6+vi1+OHucIPuD1zXs0N9RlD1w5zD8+MNMvLbzCjx/yx94W2Yu7mx+FJcYn8N5J0rxoYT7+JH3c8O6lfV4XLiJRP1cC7zM/BPcEN0RGx1zxrERShx+wAOnXfTB7plB2MlzOJ6SMAqbJUVgxVANHlM8xzD+MWeDm49g/XepKVaQHdbnAS4+rRRl22lVeLV6Ed7Uaw2235GDMwfkY+lKIfbOvozLXW7j+VkPsYlzDU78/R1+aWEiyXY+1xafWmKLb0sOOLbBCR+w6Y67WrjhNzVeWCgaiOuSBmPH3mF494lx+E/hW9x952ys74Oym/tgWItrUhIF2eludXiOqp8o+1lUNM5S/4z3emfg3bm5eG3JURyz4RxeJ1zHVsl3ceCZf3GPNi9xYWgDXllsLFH/QRv8RmGDC7q1x9eCOuGmQmdcFanE6g59sOqxLy4pFQwuG4FHvx+DIwdNxs9Sv8P6PhhGzhnp41u8cOUyQXadnbEou8fDQHwuIA7XWabik0GbcUhePl4RU2Rw1BX8tuwWDnh0H7+vqsTBtbXYTNeAXRcZS7Itm8yx149WeG1jOxyQ6IBHxjvhw/tdcFGgG55q7Y23uwXiJSuH4/pAFbbyjTbUjJ+F9X1wPDlrNBr9u76eJsh2SrMUZf89NwRvdkjEI46sxyUhu/D9/cfw4sYLOM/1Jp4wrxxPDanAJ9s/xxPLX+HPtr3Hhf7GkuyfnMyxpsECz75rgzcdt8Pr3DripW2csXu0Eif298TJC/3xIHEIzp4/Ch/pG4W1EXFY3wc15OzrO1efiVOGIDvY1l6UnWSqwid1Wpw5NRPf/Wo/XlBQjBPWX8M3q+/gUx0e4vU7Kg1rBbzAi86/wb9+3YgjXhhJsnV+ZjhrXlv85TErbNFoi++Vtcej1Y44dakLXj3WHauv+uDqGhGHHg7D09zVODx4Jtb3wbnk/P9/i8I0OkeQrVnZRZTttT4Se1ak4NoOW/FT9VFsf/QSjuv7D35X8AAr85/gYstqPDi6Dm/Mf4tvmDbhVzuNJOqHm+Kbr82xZ4YFni1YY4/Udrj7Pgf8alcXvG1hT+yv7IdzNgXh6jcjcUdlBHZ2nYH1V73/A9Sym4o=
+  </AppendedData>
+</VTKFile>

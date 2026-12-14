@@ -17,3 +17,7 @@ __pycache__
 *_dummy.*
 .vs/*
 *.vts
+# the input grids of the C++ tests (tests/data/README.md)
+!tests/data/test_005.vts
+!tests/data/test_006.vts
+!tests/data/test_007.vts
