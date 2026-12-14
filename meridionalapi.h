@@ -150,10 +150,11 @@ namespace yams::api
     /// line keeps its values when the solver moves it.
     struct Inlet
     {
-        /// The mass flow from a mean meridional velocity: vm_mean times the inlet
-        /// station's area and its density at Vm = 0 (static with the swirl Vu only;
-        /// the total one without swirl), not the flow's static density: its mean Vm
-        /// is higher.
+        /// The mass flow from a mean meridional velocity, m/s: vm_mean across the inlet
+        /// station at its static density there, Ts = Tt - (vm_mean^2 + Vu^2) / (2 cp),
+        /// Ps = Pt (Ts / Tt)^(gamma / (gamma - 1)); the inlet's mean Vm is then
+        /// vm_mean. (Before, the density at Vm = 0: about 10 % more mass flow at
+        /// 150 m/s.) Refused when Ts is not positive.
         double vm_mean{30.};
         /// The mass flow itself, kg/s, all the annulus: when set, vm_mean is not used
         /// (a design point is given by its mass flow)
@@ -1577,26 +1578,20 @@ namespace yams::api
         sc.station_params.assign(ni, u_grid);
 
         // Boundary conditions, gas and solver settings
-        // INLET_VmMoy_Ts_Ps_Vu and INLET_Mf_Ts_Ps_Vu set the inlet totals from its
-        // Ts / Ps and its velocity before Vm is computed (Vm = 0, the swirl Vu only):
-        // Ts and Ps are the given totals less the swirl's dynamic part, so that the
-        // totals the solver keeps are the given ones. (A static inlet would need its
-        // own formulation.)
+        // The inlet is given by its mass flow (INLET_Mf_Ts_Ps_Vu, apply_mf keeps it).
+        // The solver sets the inlet totals from its Ts / Ps and its velocity before
+        // Vm is computed (Vm = 0, the swirl Vu only): Ts and Ps are the given totals
+        // less the swirl's dynamic part, so that the totals it keeps are the given
+        // ones; no first guess of Vm here, it would raise them. (A static inlet would
+        // need its own formulation.)
         if (pb.inlet.mass_flow)
         {
-            // the same inlet, its mass flow given (apply_mf keeps it)
             if (!(*pb.inlet.mass_flow > 0.) || !std::isfinite(*pb.inlet.mass_flow))
                 throw std::invalid_argument("The inlet mass flow must be positive and finite.");
-            sc.inlet.mode = MeridionalBC::INLET_Mf_Ts_Ps_Vu;
-            sc.inlet.Mf = *pb.inlet.mass_flow;
-            // the inlet totals come from its Ts / Ps before any velocity (Vm = 0, as
-            // with vm_mean): no first guess of Vm here, it would raise them
         }
-        else
-        {
-            sc.inlet.mode = MeridionalBC::INLET_VmMoy_Ts_Ps_Vu;
-            sc.inlet.Vm_moy = pb.inlet.vm_mean;
-        }
+        else if (!(pb.inlet.vm_mean > 0.) || !std::isfinite(pb.inlet.vm_mean))
+            throw std::invalid_argument("The inlet vm_mean must be positive and finite.");
+        sc.inlet.mode = MeridionalBC::INLET_Mf_Ts_Ps_Vu;
         pb.gas.validate();
         {
             const auto cp = pb.gas.cp, ga = pb.gas.gamma();
@@ -1607,6 +1602,54 @@ namespace yams::api
             };
             sc.inlet.Ps = [Tt = pb.inlet.Tt, Pt = pb.inlet.Pt, Ts = sc.inlet.Ts, ga](double l)
             { return Pt(l) * std::pow(Ts(l) / Tt(l), ga / (ga - 1.)); };
+
+            // The static state of the inlet at a meridional velocity vm, on the
+            // initial stream lines (relative span l = l / l_tot): refused where the
+            // velocity takes all the total enthalpy, Ts <= 0
+            auto &g = *sc.gi->g;
+            const size_t nj0 = g.nCols();
+            const double l_tot = g(0, nj0 - 1).l;
+            auto inlet_static = [&](size_t j, double vm)
+            {
+                const double l = g(0, j).l / l_tot, tt = pb.inlet.Tt(l), vu = pb.inlet.Vu(l);
+                const double ts = tt - (vm * vm + vu * vu) / (2. * cp);
+                if (!(ts > 0.) || !std::isfinite(ts))
+                    throw std::invalid_argument(std::format(
+                        "yams: the inlet static temperature Tt - (Vm^2 + Vu^2) / (2 cp) = {:.6g} K is not positive at the "
+                        "relative span {:.3g} (Tt {:.6g} K, Vm {:.6g} m/s, Vu {:.6g} m/s): the velocity takes all the total "
+                        "enthalpy, its bound sqrt(2 cp Tt) is {:.6g} m/s; lower vm_mean (or the mass flow) or the swirl",
+                        ts, l, tt, vm, vu, std::sqrt(2. * cp * tt)));
+                return std::array{ts, pb.inlet.Pt(l) * std::pow(ts / tt, ga / (ga - 1.))};
+            };
+            if (pb.inlet.mass_flow)
+            {
+                for (size_t j = 0; j < nj0; j++)
+                    inlet_static(j, 0.);
+                sc.inlet.Mf = *pb.inlet.mass_flow;
+            }
+            else
+            {
+                // vm_mean's mass flow: vm_mean across the inlet station at its static
+                // density there, Ts = Tt - (vm_mean^2 + Vu^2) / (2 cp) (the same
+                // integration as the solver's, compute_massflow); the solver then
+                // keeps it, the inlet's mean Vm is vm_mean
+                std::vector<std::array<double, 2>> kept(nj0);
+                for (size_t j = 0; j < nj0; j++)
+                {
+                    auto &gp = g(0, j);
+                    kept[j] = {gp.Vm, gp.rho};
+                    const auto [ts, ps] = inlet_static(j, pb.inlet.vm_mean);
+                    gp.Vm = pb.inlet.vm_mean;
+                    if (opt.compressible)
+                        gp.rho = ps / pb.gas.R / ts;
+                }
+                sc.inlet.Mf = yams::compute_massflow(*sc.gi, 0);
+                for (size_t j = 0; j < nj0; j++)
+                    std::tie(g(0, j).Vm, g(0, j).rho) = std::pair{kept[j][0], kept[j][1]};
+                if (!(sc.inlet.Mf > 0.) || !std::isfinite(sc.inlet.Mf))
+                    throw std::invalid_argument(std::format("yams: vm_mean {} m/s gives a mass flow of {} kg/s, not positive and finite",
+                                                            pb.inlet.vm_mean, sc.inlet.Mf));
+            }
         }
         sc.inlet.Vu = pb.inlet.Vu;
         sc.gi->R = pb.gas.R;

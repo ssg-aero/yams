@@ -136,6 +136,79 @@ TEST_CASE("meridionalapi.small_mass_flow")
     CHECK(off < 1e-5);
 }
 
+TEST_CASE("meridionalapi.inlet_vm_mean")
+{
+    // vm_mean is the inlet's mean meridional velocity: the mass flow at the
+    // static density there (it was the density at Vm = 0, 10 % more mass flow
+    // and a mean Vm of 171 m/s at 150), the given totals kept, with and without
+    // swirl
+    for (double vm : {50., 150.})
+        for (double vu : {0., 100.})
+        {
+            CAPTURE(vm);
+            CAPTURE(vu);
+            yams::api::Problem pb;
+            pb.hub = straight(0., 0.5, 1., 0.5);
+            pb.shroud = straight(0., 1.0, 1., 1.0);
+            pb.inlet.vm_mean = vm;
+            pb.inlet.Vu = [vu](double) { return vu; };
+            pb.options.n_stations = 11;
+            const auto sc = yams::api::make_case(pb);
+            // the mass flow: rho_s vm_mean over the annulus
+            const double cp = pb.gas.cp, R = pb.gas.R, ga = pb.gas.gamma();
+            const double Tt = 288.15, Pt = 1.01325e5;
+            const double Ts = Tt - (vm * vm + vu * vu) / (2. * cp), Ps = Pt * std::pow(Ts / Tt, ga / (ga - 1.));
+            CHECK(sc.inlet.Mf == doctest::Approx(Ps / R / Ts * vm * std::numbers::pi * 0.75).epsilon(1e-6));
+            if (vm == 50. && vu == 100.)
+                continue; // does not converge, with or without this (uniform swirl at a low Vm)
+            const auto res = yams::api::solve(pb);
+            REQUIRE(res.status == yams::api::Status::Converged);
+            const auto &g = *res.solver_case.gi->g;
+            const size_t nj = g.nCols();
+            // the inlet's mean Vm over its area, and its totals
+            double vm_r = 0., r = 0.;
+            for (size_t j = 1; j < nj; j++)
+            {
+                const double dl = g(0, j).l - g(0, j - 1).l;
+                vm_r += 0.5 * (g(0, j).Vm * g(0, j).y + g(0, j - 1).Vm * g(0, j - 1).y) * dl;
+                r += 0.5 * (g(0, j).y + g(0, j - 1).y) * dl;
+            }
+            // with swirl, Vm is not uniform (radial equilibrium) nor the density
+            // with it: 150.42 at 150 (it was 172.47)
+            CHECK(vm_r / r == doctest::Approx(vm).epsilon(vu > 0. ? 5e-3 : 1e-4));
+            // the totals given (Pt 1 Pa over with swirl, as before)
+            for (size_t j = 0; j < nj; j++)
+            {
+                CHECK(g(0, j).Tt == doctest::Approx(Tt).epsilon(1e-9));
+                CHECK(g(0, j).Pt == doctest::Approx(Pt).epsilon(2e-5));
+            }
+        }
+    // the velocity takes all the total enthalpy: refused, said so
+    yams::api::Problem pb;
+    pb.hub = straight(0., 0.5, 1., 0.5);
+    pb.shroud = straight(0., 1.0, 1., 1.0);
+    pb.inlet.vm_mean = 600.;
+    pb.inlet.Vu = [](double) { return 500.; };
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Ts <= 0 accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("inlet static temperature") != std::string::npos);
+        CHECK(m.find("is not positive") != std::string::npos);
+        CHECK(m.find("lower vm_mean") != std::string::npos);
+    }
+    pb.inlet.vm_mean = 10.;
+    pb.inlet.Vu = [](double) { return 800.; }; // the swirl alone
+    CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    pb.inlet.mass_flow = 10.;
+    CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+}
+
 TEST_CASE("meridionalapi.invalid_problems")
 {
     auto pb = annulus_rotor();
@@ -858,7 +931,9 @@ TEST_CASE("meridionalapi.local_relaxation")
     {
         const auto &pf = gf(gf.nRows() - 1, j), &pc = gc(gc.nRows() - 1, j);
         CHECK(pf.y == doctest::Approx(pc.y).epsilon(2e-3));
-        CHECK(pf.Vm == doctest::Approx(pc.Vm).epsilon(1e-2));
+        // 1.13 % at the hub since vm_mean's mass flow takes the static density
+        // (0.4 % less mass flow at 30 m/s), the coarse grid's discretisation error
+        CHECK(pf.Vm == doctest::Approx(pc.Vm).epsilon(1.5e-2));
         CHECK(pf.Tt == doctest::Approx(pc.Tt).epsilon(1e-4));
     }
 
@@ -1226,11 +1301,12 @@ TEST_CASE("meridionalapi.rotor37")
 
 TEST_CASE("meridionalapi.rotor37_high_flow")
 {
-    // A fifth more mass flow (mean inlet Vm 180 m/s), beyond the choke of the
+    // A fifth more mass flow (mean inlet Vm 227 m/s, 24.3 kg/s: vm_mean 180 when
+    // its mass flow took the density at Vm = 0; 180 is now 21.1), beyond the choke of the
     // rotor: the solver holds Vm at the sonic limit at some points. The stream
     // lines settle because the density follows the flow from the first
     // iteration, and the run says the flow is choked, not converged.
-    auto pb = yams::tests::rotor37(180.);
+    auto pb = yams::tests::rotor37(227.);
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Choked);
     CHECK(res.sonic_points > 0);
@@ -1326,8 +1402,9 @@ TEST_CASE("meridionalapi.mass_flow")
             CHECK(h(i, j).Pt == doctest::Approx(g(i, j).Pt).epsilon(1e-4));
             CHECK(h(i, j).y == doctest::Approx(g(i, j).y).epsilon(1e-4));
         }
-    // vm_mean 150 m/s is 20.29 kg/s; the same 143 iterations either way, with clang on arm64
-    CHECK(mf == doctest::Approx(20.29).epsilon(1e-3));
+    // vm_mean 150 m/s is 18.37 kg/s at the inlet's static density (20.29 when it
+    // took the density at Vm = 0); 118 iterations either way, with clang on arm64
+    CHECK(mf == doctest::Approx(18.373).epsilon(1e-3));
     CHECK(by_mf.mass_flow_error < 1e-3);
     CHECK(by_mf.iterations <= by_vm.iterations + 5);
 
