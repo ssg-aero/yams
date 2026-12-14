@@ -191,7 +191,13 @@ namespace yams::api
         /// edges, outlet) where they are. Take it for a bend whose walls have
         /// different lengths, such as a crossover's 180 deg: ArcLength there pairs
         /// feet that drift apart along the bend, stations nearly along the flow
-        /// (doc/design/radial-channel.md).
+        /// (doc/design/radial-channel.md). Not for a sharp corner of a wall, or a
+        /// bend tight against the channel's width (an inner radius small against
+        /// it, an axial-to-radial elbow without a fillet): the walls' tangents do
+        /// not face each other there, the stations fan out of the inner corner, and
+        /// the flow crosses them worse than ArcLength's, the more stations the
+        /// worse (make_case says so). For a crossover or a 180 deg return, Normal;
+        /// else try it, and ArcLength if make_case refuses it.
         Normal,
     };
 
@@ -319,7 +325,9 @@ namespace yams::api
      * apart until the station lies along the flow, and make_case refuses it. With
      * StationSpacing::Normal, the stations in between cross both walls at the same
      * angle (the radii of a bend of concentric walls), a hard station's lean fading
-     * over three of its chords; the hard stations are the same as ArcLength's.
+     * over three of its chords; the hard stations are the same as ArcLength's. At a
+     * sharp corner or a bend tight against the width, Normal's stations fan out of
+     * the inner corner and can do worse than ArcLength's.
      *
      * Oblique stations: the radial equilibrium along a station that is not normal to
      * the stream lines takes the meridional gradient of Vm, from the stream tubes'
@@ -952,16 +960,39 @@ namespace yams::api
         /// in between, in its chord's lengths along the mean coordinate.
         inline constexpr double normal_fade_widths = 3.;
 
-        /// Pairs of feet (c_hub, c_shroud) across the channel whose chords cross the hub
-        /// and the shroud at the same angle (normal to the bisector of the walls'
-        /// tangents: in a bend of concentric walls, the radii), held as the offset
-        /// d = c_shroud - c_hub along the mean coordinate m = (c_hub + c_shroud) / 2
-        /// (StationSpacing::Normal). Walls followed by their arc lengths.
+        /// The feet of a station across the channel, by their coordinates (Wall).
+        struct Feet
+        {
+            double c_hub{};
+            double c_shroud{};
+        };
+
+        /// Pairs of feet across the channel whose chords cross the hub and the shroud
+        /// at the same angle (normal to the bisector of the walls' tangents: in a bend
+        /// of concentric walls, the radii), held as the offset d = c_shroud - c_hub
+        /// along the mean coordinate m = (c_hub + c_shroud) / 2 (StationSpacing::
+        /// Normal). Walls followed by their arc lengths.
+        ///
+        /// Around a sharp corner of a wall, or a bend tight against the channel's width
+        /// (an inner radius small against it), the walls' tangents no longer face each
+        /// other: no pairs there, and the stations fan out of the inner corner, each
+        /// wall advancing by min_advance at least. The flow can then cross them worse
+        /// than ArcLength's, the more stations the worse: fans(m) says where.
         class FootPairing
         {
             std::vector<double> m_, d_;
+            std::vector<std::array<double, 2>> fans_; // intervals of m
 
         public:
+            /// The least advance of a wall's foot, relative to the mean coordinate's.
+            static constexpr double min_advance = 0.25;
+            /// The walls go the same way where their tangents are within 70 deg (cos):
+            /// pairs are sought there only.
+            static constexpr double same_way_cos = 0.35;
+            /// A stretch of the mean coordinate without pairs, relative to the channel's
+            /// mean length, beyond which it is a fan.
+            static constexpr double fan_gap = 0.01;
+
             FootPairing(const Wall &hub, const Wall &shroud)
             {
                 // the walls' samples, their arc lengths and unit tangents
@@ -989,8 +1020,8 @@ namespace yams::api
                 const auto h = samples(hub), s = samples(shroud);
                 // The other wall's foot of a point p of tangent tp: where the chord's
                 // projection on the tangents' sum changes sign, the walls going the same
-                // way (tangents within 70 deg), the shortest chord. sign: 1 for a point
-                // of the hub (the projection grows along the shroud), -1 for the shroud.
+                // way, the shortest chord. sign: 1 for a point of the hub (the
+                // projection grows along the shroud), -1 for the shroud.
                 auto foot = [](const Vec2 &p, const Vec2 &tp, const Samples &o, double sign) -> std::optional<double>
                 {
                     std::optional<double> c;
@@ -1000,60 +1031,64 @@ namespace yams::api
                         const auto ch = minus(o.p[l], p);
                         return sign * (ch[0] * (tp[0] + o.t[l][0]) + ch[1] * (tp[1] + o.t[l][1]));
                     };
+                    auto same_way = [&](size_t l) { return tp[0] * o.t[l][0] + tp[1] * o.t[l][1] > same_way_cos; };
                     double g0 = g(0);
                     for (size_t l = 1; l < o.p.size(); l++)
                     {
                         const double g1 = g(l);
-                        const bool same_way = tp[0] * o.t[l - 1][0] + tp[1] * o.t[l - 1][1] > 0.35 &&
-                                              tp[0] * o.t[l][0] + tp[1] * o.t[l][1] > 0.35;
-                        if (same_way && g0 < 0. && g1 >= 0.)
+                        if (same_way(l - 1) && same_way(l) && g0 < 0. && g1 >= 0.)
                         {
                             const double w = -g0 / (g1 - g0);
-                            const Vec2 q{o.p[l - 1][0] + w * (o.p[l][0] - o.p[l - 1][0]), o.p[l - 1][1] + w * (o.p[l][1] - o.p[l - 1][1])};
+                            const Vec2 q{std::lerp(o.p[l - 1][0], o.p[l][0], w), std::lerp(o.p[l - 1][1], o.p[l][1], w)};
                             const double len = std::hypot(q[0] - p[0], q[1] - p[1]);
                             if (len < best)
                             {
                                 best = len;
-                                c = o.c[l - 1] + w * (o.c[l] - o.c[l - 1]);
+                                c = std::lerp(o.c[l - 1], o.c[l], w);
                             }
                         }
                         g0 = g1;
                     }
                     return c;
                 };
-                std::vector<std::pair<double, double>> pairs; // (c_hub, c_shroud)
+                std::vector<Feet> pairs;
                 for (size_t k = 0; k < h.p.size(); k++)
                     if (const auto c = foot(h.p[k], h.t[k], s, 1.))
                         pairs.push_back({h.c[k], *c});
                 for (size_t l = 0; l < s.p.size(); l++)
                     if (const auto c = foot(s.p[l], s.t[l], h, -1.))
                         pairs.push_back({*c, s.c[l]});
-                std::ranges::sort(pairs, {}, [](const auto &q) { return q.first + q.second; });
+                std::ranges::sort(pairs, {}, [](const Feet &f) { return f.c_hub + f.c_shroud; });
                 // the feet going downstream along both walls only
-                double h_last = -std::numeric_limits<double>::infinity(), s_last = h_last;
-                for (const auto &[ch, cs] : pairs)
-                    if (ch > h_last && cs > s_last)
+                Feet last{-std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()};
+                for (const auto &f : pairs)
+                    if (f.c_hub > last.c_hub && f.c_shroud > last.c_shroud)
                     {
-                        m_.push_back(0.5 * (ch + cs));
-                        d_.push_back(cs - ch);
-                        h_last = ch;
-                        s_last = cs;
+                        m_.push_back(0.5 * (f.c_hub + f.c_shroud));
+                        d_.push_back(f.c_shroud - f.c_hub);
+                        last = f;
                     }
                 if (m_.empty())
                     throw std::invalid_argument("yams: no stations crossing the hub and the shroud at the same angle "
                                                 "(StationSpacing::Normal): the walls do not face each other");
                 // Each wall advancing by min_advance of the mean coordinate's advance
                 // at least: at a sharp corner of a wall, the stations would fan out of
-                // the corner, their feet there gathered on one point
-                const double slope = 2. * (1. - min_advance);
+                // the corner, their feet there gathered on one point. The fans: where
+                // that holds them, or where there are no pairs.
+                const double slope = 2. * (1. - min_advance), gap = fan_gap * 0.5 * (hub.length() + shroud.length());
                 for (size_t k = 1; k < m_.size(); k++)
                 {
-                    const double dm = slope * (m_[k] - m_[k - 1]);
-                    d_[k] = std::clamp(d_[k], d_[k - 1] - dm, d_[k - 1] + dm);
+                    const double dm = m_[k] - m_[k - 1], held = std::clamp(d_[k], d_[k - 1] - slope * dm, d_[k - 1] + slope * dm);
+                    if (held != d_[k] || dm > gap)
+                    {
+                        if (!fans_.empty() && fans_.back()[1] >= m_[k - 1])
+                            fans_.back()[1] = m_[k];
+                        else
+                            fans_.push_back({m_[k - 1], m_[k]});
+                    }
+                    d_[k] = held;
                 }
             }
-            /// The least advance of a wall's foot, relative to the mean coordinate's.
-            static constexpr double min_advance = 0.25;
             /// The offset c_shroud - c_hub of the pair of mean coordinate m, the nearest
             /// pair's beyond them.
             double offset(double m) const
@@ -1062,9 +1097,14 @@ namespace yams::api
                     return d_.front();
                 if (m >= m_.back())
                     return d_.back();
-                const size_t k = std::upper_bound(m_.begin(), m_.end(), m) - m_.begin();
-                const double w = (m - m_[k - 1]) / (m_[k] - m_[k - 1]);
-                return d_[k - 1] + w * (d_[k] - d_[k - 1]);
+                const size_t k = std::ranges::upper_bound(m_, m) - m_.begin();
+                return std::lerp(d_[k - 1], d_[k], (m - m_[k - 1]) / (m_[k] - m_[k - 1]));
+            }
+            /// Whether a station of mean coordinate m is in a fan (a sharp corner, a
+            /// tight bend), or next to one: within the fan's length of it.
+            bool fans(double m) const
+            {
+                return std::ranges::any_of(fans_, [m](const auto &f) { const double l = f[1] - f[0]; return m >= f[0] - l && m <= f[1] + l; });
             }
         };
 
@@ -1362,6 +1402,7 @@ namespace yams::api
             pairing.emplace(hub, shroud);
         std::vector<std::vector<detail::Vec2>> pts{hard_pts.front()};
         std::vector<size_t> i_hard{0};
+        std::vector<double> m_station{c_mean.front()}; // each station's mean coordinate
         for (size_t b = 0; b < counts.size(); b++)
         {
             const auto &a = hard[b], &z = hard[b + 1];
@@ -1394,11 +1435,46 @@ namespace yams::api
                     s_prev = st.c_shroud;
                 }
                 pts.push_back(detail::station_points(hub, shroud, st));
+                m_station.push_back(0.5 * (st.c_hub + st.c_shroud));
             }
             pts.push_back(hard_pts[b + 1]);
+            m_station.push_back(c_mean[b + 1]);
             i_hard.push_back(pts.size() - 1);
         }
         const size_t ni = pts.size();
+
+        // A station refused (its flow crossing, a point out of the channel): which,
+        // a hard one or the two hard ones around it, and why
+        struct StationFault
+        {
+            std::string what, why;
+        };
+        auto station_fault = [&](size_t i, bool leaves) -> StationFault
+        {
+            const size_t k = std::ranges::lower_bound(i_hard, i) - i_hard.begin();
+            if (i_hard[k] == i)
+            {
+                const bool end = k == 0 || k + 1 == i_hard.size();
+                return {std::format("station {}, {}", i, hard_name(k)),
+                        end ? (leaves ? "the station leaning too much for the shape of the walls" : "the station lies along the flow: give it crossing the channel")
+                            : (leaves ? "a row edge leaning too much for the shape of the walls" : "a row edge lying along the flow")};
+            }
+            const std::string what = std::format("station {}, between {} and {}", i, hard_name(k - 1), hard_name(k));
+            if (pairing && pairing->fans(m_station[i]))
+                return {what, "a station in between fanning out of a sharp corner of a wall, or of a bend tight against the "
+                              "channel's width (an inner radius small against it), where no feet cross both walls at the same "
+                              "angle (StationSpacing::Normal; more stations make it worse): round the wall, or take "
+                              "StationSpacing::ArcLength"};
+            if (pairing)
+                return {what, "a station in between, leaning as the hard stations around it: a row edge lying along the flow, "
+                              "a sharp corner or a tight bend of a wall nearby (round it, or take StationSpacing::ArcLength), "
+                              "or too few stations"};
+            if (by_z)
+                return {what, leaves ? "a station in between, leaning as the hard stations around it: a row edge leaning too much for the shape of the walls"
+                                     : "a station in between, leaning as the hard stations around it: a row edge lying along the flow, or too few stations"};
+            return {what, "a station in between, its feet at the same fraction of each wall's arc length: they drift apart where "
+                          "the walls' lengths differ (a bend), take StationSpacing::Normal; or it leans as a row edge next to it"};
+        };
 
         // Grid: the stations, stream lines evenly spread along them from hub to shroud.
         // A leaning station's chord can cross a wall that is not straight: refused.
@@ -1412,7 +1488,12 @@ namespace yams::api
                 // can lie on a wall's prolongation)
                 const bool end_edge = i + 1 == ni && outlet_on_edge;
                 if (j > 0 && j + 1 < nj && !end_edge && !(hub.side(p) > 0. && shroud.side(p) < 0.))
-                    throw std::invalid_argument("yams: a computing station leaves the channel between the hub and the shroud (an edge leaning too much for the shape of the walls)");
+                {
+                    const auto [what, why] = station_fault(i, true);
+                    throw std::invalid_argument(std::format("yams: {}, leaves the channel between the hub and the shroud at stream line {}, "
+                                                            "(z, r) = ({:.6g}, {:.6g}): {}",
+                                                            what, j, p[0], p[1], why));
+                }
                 g(i, j).x = p[0];
                 g(i, j).y = p[1];
             }
@@ -1477,19 +1558,7 @@ namespace yams::api
                 for (size_t j = 0; j < gs.nCols(); j++)
                     if (!(gs(i, j).cgp >= opt.min_crossing_cos))
                     {
-                        // a hard station (inlet, row edge, outlet), or one in between
-                        const size_t k = std::lower_bound(i_hard.begin(), i_hard.end(), i) - i_hard.begin();
-                        const bool is_hard = i_hard[k] == i;
-                        const std::string what =
-                            is_hard ? std::format("station {}, {}", i, hard_name(k))
-                                    : std::format("station {}, between {} and {}", i, hard_name(k - 1), hard_name(k));
-                        const std::string why =
-                            is_hard ? (k == 0 || k + 1 == i_hard.size() ? "the station lies along the flow: give it crossing the channel"
-                                                                        : "a row edge lying along the flow")
-                            : opt.station_spacing == StationSpacing::Normal || by_z
-                                ? "a station in between, leaning as the stations around it: a row edge lying along the flow, or too few stations"
-                                : "a station in between whose feet, spread along each wall's arc length, drift apart where the walls' lengths "
-                                  "differ (a bend): take StationSpacing::Normal";
+                        const auto [what, why] = station_fault(i, false);
                         throw std::invalid_argument(std::format(
                             "yams: the flow crosses {}, at stream line {}, (z, r) = ({:.6g}, {:.6g}), at cos(phi + gamma) = {:.6f}, "
                             "under min_crossing_cos {}: {}",

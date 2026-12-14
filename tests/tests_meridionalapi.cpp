@@ -2539,11 +2539,82 @@ TEST_CASE("meridionalapi.crossover_stations_row")
             c_bend = std::min(c_bend, gn(i, j).cgp);
     CHECK(c_bend > 0.99);
     CHECK(least_crossing_cos(sa) < 0.1);
-    // the stations' feet downstream along each wall
+    // the stations' feet downstream along each wall, by their arc lengths
+    const yams::api::detail::Wall hub{pb.hub, "hub", yams::api::detail::WallCoord::ArcLength},
+        shroud{pb.shroud, "shroud", yams::api::detail::WallCoord::ArcLength};
+    const size_t nj = gn.nCols();
     for (size_t i = 1; i < gn.nRows(); i++)
-        for (size_t j : {size_t{0}, gn.nCols() - 1})
+    {
+        CAPTURE(i);
+        CHECK(hub.c_of_point({gn(i, 0).x, gn(i, 0).y}) > hub.c_of_point({gn(i - 1, 0).x, gn(i - 1, 0).y}));
+        CHECK(shroud.c_of_point({gn(i, nj - 1).x, gn(i, nj - 1).y}) > shroud.c_of_point({gn(i - 1, nj - 1).x, gn(i - 1, nj - 1).y}));
+    }
+}
+
+namespace
+{
+    // An axial-to-radial bend of sharp corners (degree 1 walls), width w: the hub
+    // along r = r0 to z = L + w, then up; the shroud along r = r0 + w to z = L,
+    // then up (its corner, the inner one).
+    yams::api::Problem sharp_elbow(double w = 0.05, double r0 = 0.1, double L = 0.1, double R = 0.3)
+    {
+        yams::api::Problem pb;
+        pb.hub = Curve2d{{{0., r0}, {L + w, r0}, {L + w, R}}, {0., 0., 0.5, 1., 1.}, 1};
+        pb.shroud = Curve2d{{{0., r0 + w}, {L, r0 + w}, {L, R}}, {0., 0., 0.5, 1., 1.}, 1};
+        pb.inlet.vm_mean = 30.;
+        pb.options.n_stations = 31;
+        return pb;
+    }
+}
+
+TEST_CASE("meridionalapi.sharp_elbow_normal_stations")
+{
+    // An axial-to-radial bend of sharp corners: around the shroud's inner corner the
+    // walls' tangents do not face each other, StationSpacing::Normal's stations fan
+    // out of the corner, and the more stations the worse (cos 0.85 at 11, refused at
+    // 31 and 61). The refusal names the fan and its remedies; ArcLength takes it
+    // (cos 0.66).
+    auto pb = sharp_elbow();
+    pb.options.station_spacing = yams::api::StationSpacing::ArcLength;
+    CHECK(least_crossing_cos(yams::api::make_case(pb)) > 0.6);
+    pb.options.station_spacing = yams::api::StationSpacing::Normal;
+    pb.options.n_stations = 11;
+    CHECK(least_crossing_cos(yams::api::make_case(pb)) > 0.8);
+    for (size_t ns : {31, 61})
+    {
+        CAPTURE(ns);
+        pb.options.n_stations = ns;
+        try
         {
-            const double dz = gn(i, j).x - gn(i - 1, j).x, dr = gn(i, j).y - gn(i - 1, j).y;
-            CHECK(std::hypot(dz, dr) > 0.);
+            yams::api::make_case(pb);
+            FAIL("a station fanning out of the corner accepted");
         }
+        catch (const std::invalid_argument &e)
+        {
+            const std::string m = e.what();
+            CAPTURE(m);
+            CHECK(m.find("between the inlet station and the outlet station") != std::string::npos);
+            CHECK(m.find("(z, r) = (") != std::string::npos);
+            CHECK(m.find("fanning out of a sharp corner") != std::string::npos);
+            CHECK(m.find("round the wall, or take StationSpacing::ArcLength") != std::string::npos);
+            CHECK(m.find("too few stations") == std::string::npos);
+        }
+    }
+    // a crossover of width 30 mm about a hub of radius 0.5 mm: a station of the
+    // fan leaves the channel, said so
+    auto tight = crossover(0.03, 0.0005, 0.05, 0.1, 0.06);
+    tight.options.station_spacing = yams::api::StationSpacing::Normal;
+    try
+    {
+        yams::api::make_case(tight);
+        FAIL("a station out of the channel accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("between the inlet station and the outlet station, leaves the channel") != std::string::npos);
+        CHECK(m.find("fanning out of a sharp corner") != std::string::npos);
+        CHECK(m.find("an edge") == std::string::npos);
+    }
 }

@@ -340,6 +340,26 @@ en fin de struct.
       le long du carter extérieur, du sommet du coude jusqu'à la sortie.
     - C'est l'écoulement que le modèle donne à ce point de fonctionnement (courbure
       forte du coude, fluide parfait), pas la place des stations.
+- **Limite : angle vif ou coude serré** (revue verif-24, § 4).
+  - Sur un angle vif d'un carter, ou un coude dont le rayon intérieur est petit devant
+    la largeur (coude axial-radial sans congé), les tangentes des deux carters ne se
+    font plus face à moins de 70°. `FootPairing` n'y trouve aucune paire : l'écart d
+    y est interpolé d'une jambe à l'autre, et `min_advance` range les stations en
+    éventail depuis l'angle intérieur. Le flux près du carter les traverse alors de
+    biais.
+  - `Normal` y fait **pire** qu'`ArcLength`, et plus de stations aggravent le refus.
+    Coude vif à 90° (axial puis radial, carters de degré 1, largeur 50 mm) :
+    `ArcLength` 0,71 à 11 stations, 0,66 à 31, 0,65 à 61 ; `Normal` 0,85 à 11, 0,49 à
+    21, refusé à 31 (0,30) et à 61 (0,25).
+  - Avec un congé, l'écart se réduit puis s'inverse (verif-24) : `Normal` reste
+    derrière avec un congé de 2 mm (0,46 contre 0,76), et passe devant dès 10 mm
+    (0,78 contre 0,76 ; 0,86 contre 0,83 à 30 mm).
+  - `FootPairing` note ces éventails : les tronçons de m sans paire sur plus de 1 % de
+    la longueur moyenne, ou tenus par `min_advance`. Le refus d'une station
+    intermédiaire dans un éventail, ou à moins de sa longueur, le dit : angle vif ou
+    coude serré, plus de stations n'aident pas, arrondir la paroi ou prendre
+    `ArcLength`. Il le dit aussi pour une station qui sort du canal (crossover de
+    30 mm autour d'un moyeu de 0,5 mm).
 - **Défaut inchangé.** `Auto` garde z, sinon `ArcLength`.
   - Tous les tests passent avec `Normal` forcé partout, sauf la géométrie de refus à
     angles vifs (carters de degré 1 repliés au-delà du radial), où une station touche
@@ -347,13 +367,19 @@ en fin de struct.
   - Passer `Auto` à `Normal` sur les canaux radiaux changerait les grilles de tous les
     consommateurs.
   - tbf passe `ArcLength` explicitement sur un canal radial : c'est à lui de passer
-    `Normal` (au moins quand le canal a un coude).
+    `Normal`. Pour un crossover ou un retour à 180°, `Normal`. Ailleurs, essayer
+    `Normal`, puis `ArcLength` si `make_case` refuse : un coude vif sans congé peut
+    être mieux traité par `ArcLength`.
 - **Message de refus.** Il nomme la station : une station dure (« the trailing edge of
   blade row S1 », « the inlet station »), ou les deux stations dures qui encadrent une
   station intermédiaire. Il situe le point en (z, r) et donne le remède selon le cas :
   - un bord couché le long de l'écoulement ;
   - les pieds d'`ArcLength` décalés dans un coude : prendre `StationSpacing::Normal` ;
+  - sous `Normal`, une station dans un éventail (angle vif, coude serré) : arrondir la
+    paroi ou prendre `ArcLength` ;
   - une station intermédiaire penchée comme ses voisines dures.
+  - Le refus d'une station qui sort du canal suit la même logique. Avant, il parlait
+    toujours d'un bord trop penché, même sans rangée.
 
 ### 2.8 Glissement en sortie de rangée (aube équivalente)
 
