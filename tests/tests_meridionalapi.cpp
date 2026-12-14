@@ -206,7 +206,50 @@ TEST_CASE("meridionalapi.inlet_vm_mean")
     pb.inlet.Vu = [](double) { return 800.; }; // the swirl alone
     CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
     pb.inlet.mass_flow = 10.;
-    CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    try
+    {
+        yams::api::make_case(pb);
+        FAIL("Ts <= 0 accepted");
+    }
+    catch (const std::invalid_argument &e)
+    {
+        // the mass flow's Vm is not known yet: only the swirl to lower
+        const std::string m = e.what();
+        CAPTURE(m);
+        CHECK(m.find("lower the swirl") != std::string::npos);
+        CHECK(m.find("lower vm_mean") == std::string::npos);
+    }
+
+    // vm_mean past Mach 1 at the inlet: its mass flow would be that of a lower,
+    // subsonic velocity (the mass flux rho Vm decreases past it), refused
+    pb.inlet.mass_flow.reset();
+    for (auto [vm, vu, refused] : {std::tuple{300., 0., false}, {300., 100., true}, {400., 0., true}, {760., 0., true}})
+    {
+        CAPTURE(vm);
+        CAPTURE(vu);
+        pb.inlet.vm_mean = vm;
+        pb.inlet.Vu = [vu](double) { return vu; };
+        if (!refused)
+        {
+            CHECK_NOTHROW(yams::api::make_case(pb));
+            continue;
+        }
+        try
+        {
+            yams::api::make_case(pb);
+            FAIL("vm_mean past Mach 1 accepted");
+        }
+        catch (const std::invalid_argument &e)
+        {
+            const std::string m = e.what();
+            CAPTURE(m);
+            CHECK(m.find("reaches the speed of sound") != std::string::npos);
+            CHECK(m.find("lower, subsonic velocity") != std::string::npos);
+        }
+    }
+    // the same velocity as a mass flow is the solver's to hold (Choked)
+    pb.inlet.mass_flow = 100.;
+    CHECK_NOTHROW(yams::api::make_case(pb));
 }
 
 TEST_CASE("meridionalapi.invalid_problems")

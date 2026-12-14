@@ -152,9 +152,15 @@ namespace yams::api
     {
         /// The mass flow from a mean meridional velocity, m/s: vm_mean across the inlet
         /// station at its static density there, Ts = Tt - (vm_mean^2 + Vu^2) / (2 cp),
-        /// Ps = Pt (Ts / Tt)^(gamma / (gamma - 1)); the inlet's mean Vm is then
-        /// vm_mean. (Before, the density at Vm = 0: about 10 % more mass flow at
-        /// 150 m/s.) Refused when Ts is not positive.
+        /// Ps = Pt (Ts / Tt)^(gamma / (gamma - 1)). The inlet's mean Vm is then
+        /// vm_mean without swirl; with swirl, Vm is not uniform (radial equilibrium)
+        /// nor the density with it, and the mean Vm is higher: +0.3 to 0.5 % at
+        /// Vu = 100 m/s, +4.3 % at 200 m/s (annulus r 0.5 to 1 m, vm_mean 100 to
+        /// 150 m/s; up to +7 % in runs at lower vm_mean that do not converge).
+        /// (Before, the density at Vm = 0: about 10 % more mass flow at 150 m/s.)
+        /// Refused where the inlet velocity sqrt(vm_mean^2 + Vu^2) reaches the speed
+        /// of sound (past it, the mass flux rho Vm decreases: the mass flow would be
+        /// that of a lower, subsonic velocity), or Ts is not positive.
         double vm_mean{30.};
         /// The mass flow itself, kg/s, all the annulus: when set, vm_mean is not used
         /// (a design point is given by its mass flow)
@@ -1605,10 +1611,12 @@ namespace yams::api
 
             // The static state of the inlet at a meridional velocity vm, on the
             // initial stream lines (relative span l = l / l_tot): refused where the
-            // velocity takes all the total enthalpy, Ts <= 0
-            auto &g = *sc.gi->g;
+            // velocity takes all the total enthalpy (Ts <= 0), or, from vm_mean,
+            // reaches the speed of sound
+            const auto &g = *sc.gi->g;
             const size_t nj0 = g.nCols();
             const double l_tot = g(0, nj0 - 1).l;
+            const bool by_vm = !pb.inlet.mass_flow;
             auto inlet_static = [&](size_t j, double vm)
             {
                 const double l = g(0, j).l / l_tot, tt = pb.inlet.Tt(l), vu = pb.inlet.Vu(l);
@@ -1617,8 +1625,17 @@ namespace yams::api
                     throw std::invalid_argument(std::format(
                         "yams: the inlet static temperature Tt - (Vm^2 + Vu^2) / (2 cp) = {:.6g} K is not positive at the "
                         "relative span {:.3g} (Tt {:.6g} K, Vm {:.6g} m/s, Vu {:.6g} m/s): the velocity takes all the total "
-                        "enthalpy, its bound sqrt(2 cp Tt) is {:.6g} m/s; lower vm_mean (or the mass flow) or the swirl",
-                        ts, l, tt, vm, vu, std::sqrt(2. * cp * tt)));
+                        "enthalpy, its bound sqrt(2 cp Tt) is {:.6g} m/s; {}",
+                        ts, l, tt, vm, vu, std::sqrt(2. * cp * tt),
+                        by_vm ? "lower vm_mean or the swirl" : "lower the swirl (the mass flow's Vm is not known yet, 0 here)"));
+                const double a = std::sqrt(ga * pb.gas.R * ts), v = std::hypot(vm, vu);
+                if (by_vm && !(v < a))
+                    throw std::invalid_argument(std::format(
+                        "yams: the inlet velocity sqrt(vm_mean^2 + Vu^2) = {:.6g} m/s reaches the speed of sound "
+                        "sqrt(gamma R Ts) = {:.6g} m/s at the relative span {:.3g} (vm_mean {:.6g} m/s, Vu {:.6g} m/s): "
+                        "past Mach 1 the mass flux rho Vm decreases, vm_mean's mass flow would be that of a lower, "
+                        "subsonic velocity; lower vm_mean or the swirl, or give the mass flow",
+                        v, a, l, vm, vu));
                 return std::array{ts, pb.inlet.Pt(l) * std::pow(ts / tt, ga / (ga - 1.))};
             };
             if (pb.inlet.mass_flow)
@@ -1633,19 +1650,16 @@ namespace yams::api
                 // density there, Ts = Tt - (vm_mean^2 + Vu^2) / (2 cp) (the same
                 // integration as the solver's, compute_massflow); the solver then
                 // keeps it, the inlet's mean Vm is vm_mean
-                std::vector<std::array<double, 2>> kept(nj0);
+                std::vector<std::decay_t<decltype(g(0, 0))>> inlet(nj0);
                 for (size_t j = 0; j < nj0; j++)
                 {
-                    auto &gp = g(0, j);
-                    kept[j] = {gp.Vm, gp.rho};
                     const auto [ts, ps] = inlet_static(j, pb.inlet.vm_mean);
-                    gp.Vm = pb.inlet.vm_mean;
+                    inlet[j] = g(0, j);
+                    inlet[j].Vm = pb.inlet.vm_mean;
                     if (opt.compressible)
-                        gp.rho = ps / pb.gas.R / ts;
+                        inlet[j].rho = ps / pb.gas.R / ts;
                 }
-                sc.inlet.Mf = yams::compute_massflow(*sc.gi, 0);
-                for (size_t j = 0; j < nj0; j++)
-                    std::tie(g(0, j).Vm, g(0, j).rho) = std::pair{kept[j][0], kept[j][1]};
+                sc.inlet.Mf = yams::compute_massflow(*sc.gi, 0, [&inlet](size_t j) -> const auto & { return inlet[j]; });
                 if (!(sc.inlet.Mf > 0.) || !std::isfinite(sc.inlet.Mf))
                     throw std::invalid_argument(std::format("yams: vm_mean {} m/s gives a mass flow of {} kg/s, not positive and finite",
                                                             pb.inlet.vm_mean, sc.inlet.Mf));

@@ -183,8 +183,10 @@ namespace yams
             });
     }
 
-    template <typename T>
-    auto compute_massflow(const GridInfo<T> &gi, int i)
+    /// The mass flow through station i of a state of its points, point(j) giving
+    /// that of point j (Vm, rho, ...; the grid's geometry), the blockage KD applied
+    template <typename T, typename Point>
+    auto compute_massflow(const GridInfo<T> &gi, int i, Point &&point)
     {
         const auto &g = *gi.g;
         auto nj = g.nCols();
@@ -192,13 +194,20 @@ namespace yams
         auto mf = 0.;
         for (auto j = 1; j < nj; j++)
         {
-            const auto &gp = g(i, j);
-            const auto &gpp= g(i, j -1); 
+            const auto &gp = point(j);
+            const auto &gpp= point(j - 1);
             mf += (f_mf(gp) + f_mf(gpp)) * (gp.l - gpp.l) * 0.5;
         }
         size_t j_mean_line = std::round(nj / 2.);
         auto m_rel = g(i, j_mean_line).m / g(ni-1, j_mean_line).m;
         return mf * (1. - gi.KD(m_rel));
+    }
+
+    /// The mass flow through station i of the grid
+    template <typename T>
+    auto compute_massflow(const GridInfo<T> &gi, int i)
+    {
+        return compute_massflow(gi, i, [&g = *gi.g, i](size_t j) -> const auto & { return g(i, j); });
     }
 
     template <typename T>
