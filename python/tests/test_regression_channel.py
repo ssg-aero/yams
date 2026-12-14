@@ -4,8 +4,9 @@ The case and the sequence of calls reproduce what cosapp-turbo does
 (ChannelSetAeroMeridianPreprocessor + ChannelAeroSolverMeridian.compute): inlet
 VmMoy/Ts/Ps/Vu, compressible, stream lines relocation, uniform mass flow.
 
-The reference values are the results of the solver as of 2026-11-16 (branch
-refactor/core-for-tbf, before the solver bug fixes). A fix that changes the
+The reference values are the converged solution (max_geom raised from 200 to
+1000: the channel converges in 221 iterations, the former references stopped at
+200, 2e-5 short of tol_rel_pos, within 2e-6 of these). A fix that changes the
 solution must update them on purpose and say why in its commit.
 """
 import math
@@ -19,15 +20,15 @@ from pytest import approx
 # Relative tolerance on the reference values: tight, to detect any change of the solution.
 REL = 1e-5
 
-# The solver stops at max_geom without reaching tol_rel_pos (known issue, see the review).
-REF_GEOM_ITERATIONS = 200
-REF_INLET_VM = [29.592071702021883, 27.098181787303805, 28.781955057304785, 29.115141168773057,
-                28.919474240941945, 28.481496385001726, 27.92142017790463]
-REF_OUTLET_VM = [39.132031220899655, 38.32818496755033, 37.908954190564074, 37.69977685020357,
-                 37.62643170780902, 37.65081686945557, 37.75047065115762]
-REF_OUTLET_PS = [99077.34885029127, 99114.74646516851, 99133.94643420634, 99143.44837394622,
-                 99146.76780160255, 99145.66489538027, 99141.15036095279]
-REF_MASS_FLOW_IN = 428.815882047719
+# Converged within tol_rel_pos, before max_geom
+REF_GEOM_ITERATIONS = 221
+REF_INLET_VM = [29.592071701974035, 27.097743769856066, 28.78171038276083, 29.115203868123846,
+                28.919742595469017, 28.481881938824237, 27.921865053273358]
+REF_OUTLET_VM = [39.13203122089209, 38.328172754913396, 37.908935204056604, 37.69975776925334,
+                 37.62641821008636, 37.65081054903615, 37.750467320027624]
+REF_OUTLET_PS = [99077.34885029162, 99114.74702752067, 99133.94729903003, 99143.44923833518,
+                 99146.76841188989, 99145.66518133535, 99141.15051205723]
+REF_MASS_FLOW_IN = 428.81512567237644
 
 
 @pytest.fixture
@@ -43,7 +44,7 @@ def channel_case():
     solver_case = yams.SolverCase()
     solver_case.gi = yams.make_grid_info(gbs.make_structuredgrid(pts, ni, nj))
 
-    solver_case.max_geom = 200
+    solver_case.max_geom = 1000
     solver_case.tol_rel_pos = 1e-5
     solver_case.relocate = True
     solver_case.mf_uniform = True
@@ -89,6 +90,10 @@ def test_channel_without_blades(channel_case):
     assert all(g(i, j).Tt == approx(288.15) for i in range(ni) for j in range(nj))
     mf = [mass_flow(g, i) for i in range(ni)]
     assert max(mf) - min(mf) < 0.03 * mf[0]
+
+    # Converged, not stopped by max_geom
+    assert solver_case.converged
+    assert len(solver_case.log.delta_pos_max) < solver_case.max_geom
 
     # Non-regression (see module docstring)
     assert len(solver_case.log.delta_pos_max) == REF_GEOM_ITERATIONS
