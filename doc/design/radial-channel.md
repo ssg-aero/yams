@@ -688,3 +688,152 @@ Chaque étape est un commit de `feat/radial-channel`.
 **Côté tbf :**
 - passer le nombre de splitters dans `splitter_count` et activer `slip` sur la roue ;
 - ne pas passer le splitter comme une rangée à part.
+
+## 7. Plancher de Vm en aval d'une roue : un écart de travail porté sans mélange
+
+**Le cas : `ko_impeller_1` de Turbo Blade Forge (tbf f2d53d1, yams 8052ff7).**
+
+- Le canal : entrée axiale, roue (80 000 tr/min, 5 aubes, β2 = −30°, Wiesner), diffuseur
+  radial aubé, coude à 180°, retour radial vers l'intérieur sans aube, sortie axiale.
+- Le calcul finit en `FlowReversal` à tous les débits essayés, de 30 à 140 m/s d'entrée.
+- Les points au plancher sont le long du shroud, dans le coude (stations 18 à 22, sur
+  31) et en sortie axiale (29 à 31). À 30 et 60 m/s, d'autres sont au moyeu, à
+  l'entrée de la roue.
+
+**Ce n'est pas un artefact du solveur.**
+
+- Le plancher reste aux mêmes points quand on serre la tolérance : 1e-4, 1e-5, 1e-6
+  (13, 35 et 54 itérations). Ce n'est donc pas une détection trop précoce.
+- Il reste aussi à 21, 61 et 91 stations, en `ArcLength` (seule 11 stations passe),
+  en `DoubleDifferentiation` comme en `ThreePoint`, et à 21 lignes de courant.
+- Le gradient méridien l'aggrave (`On` : 47 points au lieu de 23 à 30 m/s). Le
+  glissement de Wiesner le réduit (sans lui, 53 points).
+- Les rayons de courbure estimés dans le coude sont réguliers : 8 à 14 mm au moyeu, 14
+  à 17 mm au shroud, pour une largeur de 5 à 8 mm.
+
+**C'est l'équilibre radial lui-même qui impose Vm² < 0.**
+
+Le bilan de Vm²/2 du moyeu au shroud, à 100 m/s, terme par terme le long des stations :
+
+| station | Δ(Vm²/2) | courbure | dH (travail) | swirl d(rVu) |
+|---|---|---|---|---|
+| 14, sortie du diffuseur | −1789 | 0 | −1704 | −111 |
+| 19, sommet du coude | −2613 | −931 | −2047 | −58 |
+| 31, sortie | −1681 | +417 | −1828 | −293 |
+
+- Le terme dominant est le gradient d'enthalpie totale en travers des lignes de courant.
+- Au bord de fuite, la roue donne au moyeu 1768 J/kg de plus qu'au shroud. C'est 2 % de
+  son travail, venu d'un écart de Vm de 2 % et de rayon de 0,4 % entre moyeu et shroud :
+  Vu2 = σ U2 + Vm2 tan β2.
+- Le solveur porte cet écart sans mélange jusqu'à la sortie. Partout où l'énergie
+  cinétique méridienne moyenne tombe sous lui, le tube de courant le plus pauvre
+  (le shroud) n'a plus de Vm. C'est le cas dans le coude (Vm²/2 de 1190 à 1530 J/kg) et
+  en sortie (870 à 1010 J/kg).
+- Le swirl n'y est pour rien. Avec les aubes du diffuseur ramenées à 0° en sortie (plus
+  de Vu dans le retour), les mêmes points restent au plancher.
+- La courbure du coude ajoute environ un tiers dans le coude, et aide en sortie.
+- La preuve par l'écart de travail : on tord l'angle de bord de fuite de la roue de
+  d (l − 1/2) degrés, l de 0 au moyeu à 1 au shroud. À 100 m/s :
+
+  | d | H moyeu − H shroud (J/kg) | points au plancher |
+  |---|---|---|
+  | 0 | 1768 | 8 |
+  | +1 | 1273 | 5 |
+  | +2 | 778 | 3 |
+  | +3 | 284 | 3 |
+  | +4 (−32° au moyeu, −28° au shroud) | −212 | 0, `Converged` en 13 itérations |
+
+**La géométrie du retour diffuse beaucoup.** La section 2πrb :
+
+| endroit | section (cm²) |
+|---|---|
+| entrée | 29,7 |
+| sortie de la roue | 13,5 |
+| sortie du diffuseur | 20,6 |
+| sommet du coude | 55,7 |
+| fin du retour | 27,3 |
+| sortie | 40,7 |
+
+- La largeur méridienne passe de 4,0 mm à 7,9 mm dans le coude.
+- Le Vm moyen tombe de 75 à 45 m/s du diffuseur au coude, à 100 m/s d'entrée.
+
+**Le point de fonctionnement.**
+
+- 100 m/s est le point d'adaptation de l'inducteur.
+  - Au pied (r = 0,012, U = 100 m/s), l'angle métal −45° demande Vm ≈ 100 m/s.
+  - En tête (r = 0,033, U = 276 m/s), −72,9° demande 85 m/s.
+  - À 30 m/s, l'incidence au pied est de +28°. Les points au moyeu à l'entrée de la
+    roue sont cette incidence, imposée sans modèle d'incidence : une recirculation au
+    pied de l'inducteur, attendue à ce débit.
+- La roue bloque entre 110 et 115 m/s (0,38 à 0,39 kg/s).
+  - Elle bloque près de sa sortie (station 8, section 15,4 cm²).
+  - L'écart de débit passe de 6e-3 à 0,30.
+- Entre l'adaptation et le blocage, le plancher du coude ne disparaît jamais :
+  8 points à 100 et 110 m/s, 5 points jusqu'à 140 m/s.
+
+**Ce qui en découle dans yams.**
+
+- Avec des points soniques, `Status::Choked` passe avant `FlowReversal`.
+  - De 115 à 140 m/s, la roue bloque : il manque 30 à 38 % du débit, avec 6 à 24
+    points soniques.
+  - Pourtant le statut disait `FlowReversal`, dont le remède (plus de débit) le
+    bloquerait davantage.
+  - `Result::floor_points` compte toujours les points au plancher.
+  - Un écart de débit seul, sans point sonique, reste après `FlowReversal`. À une
+    tolérance lâche, les débits des stations peuvent ne pas être établis : à
+    105 m/s, l'écart vaut 2e-3 à `tol_rel_pos` 1e-4, mais 1e-4 à 1e-6, sans blocage.
+  - À 110 et 112 m/s, la tolérance de tbf (1e-4) arrête le calcul à 12 itérations,
+    avant que le blocage n'apparaisse. À 1e-5, il apparaît : 6 points soniques et un
+    écart de débit de 0,31.
+- Un avertissement situe les points au plancher, quel que soit le statut.
+  - Il les donne par suites de stations dans un même endroit : dans une rangée, ou
+    entre deux stations dures.
+  - Pour chaque suite, il donne les lignes de courant, les (z, r) des premier et
+    dernier points, et le Vm²/2 moyen en travers de sa première station.
+  - Hors des rangées, il donne aussi l'écart de l'enthalpie totale effective
+    H − ∫ (Vu/r) d(rVu), intégrée du moyeu au shroud. Sans courbure ni pertes,
+    d(Vm²/2) = dH − (Vu/r) d(rVu) en travers de la station : comparer dH seul à
+    Vm²/2 ne vaut que sans swirl.
+    - En aval d'une roue sans diffuseur, le terme de swirl compense presque tout
+      l'écart. Sur le canal de démo de tbf à 50 m/s, station 31, l'écart de H vaut
+      49 kJ/kg, mais l'écart effectif 5,9 kJ/kg, face à un Vm²/2 de 3,0 kJ/kg.
+    - Sur ko_impeller_1 à 100 m/s, le diagnostic tient : 1816 J/kg face à 1528 au
+      coude, 1984 face à 868 en sortie.
+  - Un écart effectif au-dessus de Vm²/2 désigne la cause ci-dessus.
+  - Dans une rangée, l'avertissement ne donne que Vm²/2 : la force d'aube entre dans
+    le bilan.
+- `Result::floor_regions` donne les mêmes suites sous forme structurée
+  (`FloorRegion`). C'est la décision de Sébastien du 15 décembre : le statut reste
+  strict, et le Result dit où.
+  - Chaque suite donne ses stations et ses lignes de courant, ses points, les (z, r)
+    du premier et du dernier, sa rangée (ou aucune dans un conduit) et son endroit en
+    mots.
+  - Elle donne aussi une boîte (z, r) de tous ses points au plancher, pour surligner
+    la zone : le premier et le dernier point ne la bornent pas.
+  - Elle donne la part de section de la station où Vm passe sous la moitié de la Vm
+    moyenne de la station (`low_vm_fraction`), avec Vm et r linéaires entre les
+    lignes de courant. C'est la plus grande sur ses stations.
+    - Cette part converge avec le nombre de lignes de courant à partir des 11 par
+      défaut : au plus environ 0,023 d'écart de 11 à 31 lignes, et environ +0,01 de
+      41 à 61 stations. Sur le canal de démo de tbf à 50 m/s, la suite au shroud
+      dans le rotor donne 0,207, 0,242, 0,258, 0,252 et 0,248 pour 6, 8, 11, 16 et
+      21 lignes.
+    - La première version (55f92ee) donnait la part des tubes voisins des points au
+      plancher. Elle dépendait du maillage : 0,36, 0,24 et 0,16 de la section pour 6,
+      11 et 21 lignes, et une part de débit de 1/(n − 1) par ligne au plancher.
+    - Une fraction plus basse ne converge pas. Elle tombe dans le creux voisin de la
+      ligne au plancher, que les lignes ne résolvent pas : sa Vm baisse quand on
+      raffine (15, 11 et 8 m/s pour 6, 11 et 21 lignes). À 0,3, la part passe de 0,072
+      à 0,125 entre 11 et 21 lignes.
+    - Le prix : un profil valide a aussi des zones lentes. Le canal de démo à 80 m/s
+      donne 0,105, Rotor 37 au point nominal 0. La part mesure la taille de la zone
+      lente, pas le décollement : ce sont les points au plancher qui le disent.
+    - Sur ko_impeller_1 à 100 m/s, la part vaut 0,45 au coude et 0,16 en sortie.
+  - Elle donne enfin le Vm²/2 moyen et, dans un conduit, l'écart d'enthalpie effective
+    en travers de sa première station.
+  - L'avertissement est écrit à partir de `floor_regions`, ses quatre premières
+    suites : les deux ne peuvent pas diverger. Sans suite, il est vide.
+  - `Result` n'est pas exposé en Python : pas de binding à changer.
+- Point ouvert : un modèle de mélange en envergure (Adkins et Smith, Gallimore)
+  réduirait l'écart d'enthalpie en aval des roues. C'est lui, plutôt qu'un réglage du
+  solveur, qui rendrait un tel retour calculable.

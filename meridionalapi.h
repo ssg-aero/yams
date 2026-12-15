@@ -33,6 +33,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -372,12 +373,22 @@ namespace yams::api
         /// stream lines positions within tol_rel_pos, but Vm held at the sonic
         /// limit at some points (Result::sonic_points), or stations that do not
         /// carry the mass flow (Result::mass_flow_error): the mass flow is beyond
-        /// the choke of the channel, the solution is not a valid flow
+        /// the choke of the channel, the solution is not a valid flow. With sonic
+        /// points, before FlowReversal: a choked run may have points at the Vm
+        /// floor too (Result::floor_points), and more mass flow, FlowReversal's
+        /// remedy, would only choke it more (Turbo Blade Forge's ko_impeller_1 from
+        /// 115 m/s). A mass flow error alone comes after FlowReversal: at a loose
+        /// tol_rel_pos it can be the stations' mass flows not settled yet.
         Choked,
-        /// stream lines positions within tol_rel_pos, but the radial equilibrium
-        /// gives no positive Vm at some points (Result::floor_points): stream
-        /// tubes stagnate or would flow back (blades far off their inlet flow,
-        /// too much work for the mass flow), the solution is not a valid flow
+        /// stream lines positions within tol_rel_pos, no point at the sonic limit,
+        /// but the radial equilibrium gives no positive Vm at some points
+        /// (Result::floor_points, where: Result::warnings): stream tubes stagnate
+        /// or would flow back (blades far off their inlet flow, too much work for
+        /// the mass flow, or a stream tube of less effective total enthalpy than
+        /// the others, H - int (Vu / r) d(r Vu): a row's work spread from hub to
+        /// shroud carried without mixing, in a duct whose meridional kinetic energy
+        /// falls below that spread:
+        /// doc/design/radial-channel.md, 7), the solution is not a valid flow
         FlowReversal,
     };
 
@@ -400,6 +411,48 @@ namespace yams::api
     {
         size_t i_le{};
         size_t i_te{};
+    };
+
+    /// A run of stations with points at the Vm floor in one place of the channel
+    /// (Result::floor_regions): a blade row, its edges included, or the duct between
+    /// two of its hard stations (inlet, row edges, outlet).
+    struct FloorRegion
+    {
+        size_t i_first{};  ///< its first station
+        size_t i_last{};   ///< its last station
+        size_t j_first{};  ///< its lowest stream line with a floor point (0 at the hub)
+        size_t j_last{};   ///< its highest (n_streams - 1 at the shroud)
+        size_t points{};   ///< its points at the floor
+        std::array<double, 2> first{};  ///< (z, r) of its first floor point, by station then stream line
+        std::array<double, 2> last{};   ///< (z, r) of its last
+        /// the box of all its floor points, (z, r) at its lower corner and at its
+        /// upper one: the zone to show (first and last do not bound it)
+        std::array<double, 2> box_min{};
+        std::array<double, 2> box_max{};
+        /// its blade row (an index in Problem::rows and Result::rows), none in a duct
+        std::optional<size_t> row;
+        /// its place in words: "in blade row R", or "between the trailing edge of
+        /// blade row R and the outlet station" (the hard stations around it)
+        std::string place;
+        /// The share of a station's area 2 pi int r dl where Vm is below
+        /// low_vm_fraction (half) of its area averaged Vm, Vm and r linear between the
+        /// stream lines, the largest over its stations (low_vm_area_share): in
+        /// [0, 1], the size of the slow zone, converged with the stream lines from
+        /// the default 11 (within about 0.023 from 11 to 31 stream lines, about
+        /// +0.01 from 41 to 61 stations). It counts the whole station, the floor
+        /// points' zone and any other slow part. On Turbo Blade Forge's
+        /// ko_impeller_1 at 100 m/s: 0.45 in its bend, 0.16 at its outlet.
+        double low_vm_area_share{};
+        /// Across its first station, by the trapezoidal rule: the mass averaged
+        /// Vm^2 / 2, J/kg, and in a duct the spread of the effective total enthalpy
+        /// H - int (Vu / r) d(r Vu) from the hub, J/kg. Without curvature nor losses
+        /// d(Vm^2 / 2) = dH - (Vu / r) d(r Vu) across a station: a spread over the
+        /// mean Vm^2 / 2 is a stream tube's lack of energy, a row's work spread
+        /// carried without the spanwise mixing the solver has not, that makes its
+        /// Vm^2 < 0 (doc/design/radial-channel.md, 7). None in a blade row, where
+        /// the blade force enters the balance.
+        double mean_kinetic{};
+        std::optional<double> effective_spread;
     };
 
     struct Result
@@ -432,12 +485,19 @@ namespace yams::api
         /// Grid points where the radial equilibrium gives no positive Vm, the
         /// integration holding it at its floor in a step (GridInfo::vm_floor; the
         /// final Vm there is small but positive): Status::FlowReversal when the
-        /// run converges with any.
+        /// run converges with any and no sonic point. Where they are:
+        /// floor_regions (and Result::warnings, from the same computation); each
+        /// one: solver_case.gi->vm_floor[i * n_streams + j].
         size_t floor_points{};
+        /// The runs of stations with floor points, in the order of the stations
+        /// (FloorRegion), whatever the status; empty without floor points. Their
+        /// points sum to floor_points.
+        std::vector<FloorRegion> floor_regions;
         /// The largest relative difference between a station's mass flow and the
         /// inlet's (solver_case.inlet.Mf): above 1e-3 (ten times the solver's
         /// tolerance), a run that converged is Status::Choked, the stations do not
-        /// carry the mass flow (one given beyond what the channel passes)
+        /// carry the mass flow (one given beyond what the channel passes), and no
+        /// point at the floor (else FlowReversal)
         double mass_flow_error{};
         std::vector<double> residual_max;   ///< per iteration, relative to the span
         std::vector<double> residual_mean;
@@ -453,7 +513,14 @@ namespace yams::api
         /// - Wiesner's slip with Slip::centrifugal_only on a row whose r1 / r2 is
         ///   over wiesner_ratio_warning: no slip there;
         /// - a run diverged with the meridional gradient's terms in
-        ///   MeridionalGradient::Auto, run again without them (this result).
+        ///   MeridionalGradient::Auto, run again without them (this result);
+        /// - points at the Vm floor (Result::floor_points), whatever the status:
+        ///   where they are, by runs of stations in one place of the channel (in
+        ///   a blade row, or between two of its hard stations), with their
+        ///   stream lines, their (z, r), and across the first station of the run
+        ///   its mean Vm^2 / 2 and, outside the blade rows, the spread of the
+        ///   effective total enthalpy H - int (Vu / r) d(r Vu): the first four of
+        ///   Result::floor_regions, in words (floor_warning).
         std::vector<std::string> warnings;
     };
 
@@ -1739,6 +1806,185 @@ namespace yams::api
         return rms(rows[row].i_le) / rms(rows[row].i_te);
     }
 
+    /// The fraction of a station's area averaged Vm below which Vm counts as slow
+    /// in FloorRegion::low_vm_area_share: half, a meridional kinetic energy under a
+    /// quarter of the mean.
+    /// - The share converges with the stream lines from the default 11. On Turbo
+    ///   Blade Forge's demo channel at 50 m/s, the run along the shroud in the rotor
+    ///   gives 0.207, 0.242, 0.258, 0.252, 0.248 at 6, 8, 11, 16, 21 stream lines;
+    ///   on ko_impeller_1 at 100 m/s, the bend's 0.331, 0.453, 0.439, 0.429 at 6,
+    ///   11, 16, 21.
+    /// - A lower fraction does not: it falls into the dip next to the floor's
+    ///   stream line, whose Vm the stream lines do not resolve and which keeps
+    ///   falling as they refine (15, 11, 8 m/s at 6, 11, 21 stream lines on the demo
+    ///   channel's shroud). At 0.1 the share is 0 but on 3 to 8 stream lines; at 0.3
+    ///   it goes from 0.072 to 0.125 between 11 and 21.
+    /// - The cost: a valid profile has slow parts too, the demo channel 0.105 at
+    ///   80 m/s, Rotor 37 at design 0. The share is the size of the station's slow
+    ///   zone, not a criterion of stall; the floor points are.
+    inline constexpr double low_vm_fraction = 0.5;
+
+    /// The share of station i's area 2 pi int r dl where Vm is below fraction of
+    /// its area averaged Vm, Vm and r linear between the stream lines (0 without
+    /// area).
+    inline double low_vm_area_share(const MeridionalGrid<double> &g, size_t i, double fraction = low_vm_fraction)
+    {
+        const size_t nj = g.nCols();
+        double area = 0., vm_area = 0.;
+        for (size_t j = 1; j < nj; j++)
+        {
+            const auto &a = g(i, j - 1), &b = g(i, j);
+            const double da = std::numbers::pi * (a.y + b.y) * std::hypot(b.x - a.x, b.y - a.y);
+            area += da;
+            vm_area += 0.5 * (a.Vm + b.Vm) * da;
+        }
+        if (area <= 0.)
+            return 0.;
+        const double vm_low = fraction * vm_area / area;
+        double low = 0.;
+        for (size_t j = 1; j < nj; j++)
+        {
+            const auto &a = g(i, j - 1), &b = g(i, j);
+            const double len = std::hypot(b.x - a.x, b.y - a.y);
+            const bool a_low = a.Vm < vm_low, b_low = b.Vm < vm_low;
+            if (a_low && b_low)
+                low += std::numbers::pi * (a.y + b.y) * len;
+            else if (a_low || b_low)
+            {
+                // the part from the slow end to where Vm crosses vm_low
+                const auto &s = a_low ? a : b, &f = a_low ? b : a;
+                const double t = (vm_low - s.Vm) / (f.Vm - s.Vm);
+                const double r_cut = s.y + t * (f.y - s.y);
+                low += std::numbers::pi * (s.y + r_cut) * t * len;
+            }
+        }
+        return low / area;
+    }
+
+    /// The runs of stations with points at the Vm floor (Result::floor_regions): in
+    /// one place of the channel each, a blade row (its edges included) or the duct
+    /// between two hard stations (FloorRegion).
+    inline std::vector<FloorRegion> floor_regions(const GridInfo<double> &gi, const std::vector<RowStations> &rows,
+                                                  const Problem &pb)
+    {
+        const auto &g = *gi.g;
+        const size_t ni = g.nRows(), nj = g.nCols();
+        std::vector<FloorRegion> regions;
+        if (gi.vm_floor.size() != g.size() || nj < 2)
+            return regions;
+        const std::span<const unsigned char> floor(gi.vm_floor);
+        const size_t n_rows = std::min(rows.size(), pb.rows.size());
+        // the place of station i: 2 r + 1 in blade row r (its edges included), 2 r
+        // in the duct before it, 2 n_rows after the last
+        auto place = [&](size_t i)
+        {
+            for (size_t r = 0; r < n_rows; r++)
+                if (i < rows[r].i_le)
+                    return 2 * r;
+                else if (i <= rows[r].i_te)
+                    return 2 * r + 1;
+            return 2 * n_rows;
+        };
+        auto place_name = [&](size_t k)
+        {
+            if (k % 2)
+                return "in blade row " + pb.rows[k / 2].name;
+            const size_t r = k / 2;
+            return "between " + (r == 0 ? std::string("the inlet station") : "the trailing edge of blade row " + pb.rows[r - 1].name) +
+                   " and " + (r == n_rows ? std::string("the outlet station") : "the leading edge of blade row " + pb.rows[r].name);
+        };
+        auto floored = [&](size_t i, size_t j) { return floor[i * nj + j] == 1; };
+        auto any = [&](size_t i) { return std::ranges::contains(floor.subspan(i * nj, nj), 1); };
+        for (size_t i = 0; i < ni;)
+        {
+            if (!any(i))
+            {
+                i++;
+                continue;
+            }
+            const size_t where = place(i);
+            FloorRegion fr{.i_first = i, .j_first = nj};
+            if (where % 2)
+                fr.row = where / 2;
+            fr.place = place_name(where);
+            bool first = true;
+            size_t i1 = i;
+            for (; i1 < ni && any(i1) && place(i1) == where; i1++)
+            {
+                for (size_t j = 0; j < nj; j++)
+                    if (floored(i1, j))
+                    {
+                        fr.j_first = std::min(fr.j_first, j), fr.j_last = std::max(fr.j_last, j), fr.points++;
+                        const std::array p{g(i1, j).x, g(i1, j).y};
+                        if (first)
+                            fr.first = fr.box_min = fr.box_max = p, first = false;
+                        fr.last = p;
+                        for (size_t c = 0; c < 2; c++)
+                            fr.box_min[c] = std::min(fr.box_min[c], p[c]), fr.box_max[c] = std::max(fr.box_max[c], p[c]);
+                    }
+                fr.low_vm_area_share = std::max(fr.low_vm_area_share, low_vm_area_share(g, i1));
+            }
+            fr.i_last = i1 - 1;
+            // across the run's first station, by the trapezoidal rule: the mass
+            // averaged Vm^2 / 2 (q, the mass flow from the hub), and the effective
+            // total enthalpy H - int (Vu / r) d(r Vu) from the hub
+            double k = 0., m = 0., swirl = 0., e_min = g(i, 0).H, e_max = e_min;
+            auto vu_r = [](const auto &p) { return p.y > 0. ? p.Vu / p.y : 0.; };
+            for (size_t j = 1; j < nj; j++)
+            {
+                const auto &a = g(i, j - 1), &b = g(i, j);
+                const double dq = b.q - a.q;
+                k += dq * 0.25 * (a.Vm * a.Vm + b.Vm * b.Vm);
+                m += dq;
+                swirl += 0.5 * (vu_r(a) + vu_r(b)) * (b.y * b.Vu - a.y * a.Vu);
+                e_min = std::min(e_min, b.H - swirl), e_max = std::max(e_max, b.H - swirl);
+            }
+            fr.mean_kinetic = m > 0. ? k / m : 0.;
+            if (!fr.row)
+                fr.effective_spread = e_max - e_min;
+            regions.push_back(std::move(fr));
+            i = i1;
+        }
+        return regions;
+    }
+
+    /// Result::floor_regions in words (Result::warnings): the floor points, then
+    /// the first four regions with their stations, place, stream lines, (z, r),
+    /// share of the area where Vm is low, mean Vm^2 / 2 and, in a duct, effective
+    /// total enthalpy spread. Empty without regions.
+    inline std::string floor_warning(const std::vector<FloorRegion> &regions, size_t n_streams)
+    {
+        auto line = [n_streams](size_t j)
+        { return j == 0 ? std::string("0 (hub)") : j + 1 == n_streams ? std::format("{} (shroud)", j) : std::to_string(j); };
+        if (regions.empty())
+            return {};
+        size_t n = 0;
+        for (const auto &fr : regions)
+            n += fr.points;
+        std::string s = std::format("{} points where the radial equilibrium gives no positive Vm, held at its floor: ", n);
+        for (size_t r = 0; r < regions.size() && r < 4; r++)
+        {
+            const auto &fr = regions[r];
+            const std::string energy =
+                fr.effective_spread
+                    ? std::format("effective total enthalpy spread, H - int (Vu / r) d(r Vu), {:.0f} J/kg, mean Vm^2 / 2 {:.0f} J/kg",
+                                  *fr.effective_spread, fr.mean_kinetic)
+                    : std::format("mean Vm^2 / 2 {:.0f} J/kg", fr.mean_kinetic);
+            s += std::format(
+                "{}{} at station{} {}, {}, stream line{} {}, (z, r) = ({:.4g}, {:.4g}){}, Vm below {:.0f} % of its mean "
+                "on {:.0f} % of the area (across station {}: {})",
+                r ? "; " : "", fr.points, fr.i_last > fr.i_first ? "s" : "",
+                fr.i_last > fr.i_first ? std::format("{} to {}", fr.i_first, fr.i_last) : std::to_string(fr.i_first), fr.place,
+                fr.j_last > fr.j_first ? "s" : "",
+                fr.j_last > fr.j_first ? line(fr.j_first) + " to " + line(fr.j_last) : line(fr.j_first), fr.first[0],
+                fr.first[1], fr.points > 1 ? std::format(" to ({:.4g}, {:.4g})", fr.last[0], fr.last[1]) : std::string{},
+                100. * low_vm_fraction, 100. * fr.low_vm_area_share, fr.i_first, energy);
+        }
+        if (regions.size() > 4)
+            s += std::format("; and {} more run{} of stations", regions.size() - 4, regions.size() > 5 ? "s" : "");
+        return s;
+    }
+
     /**
      * @brief Solve a problem.
      *
@@ -1867,14 +2113,24 @@ namespace yams::api
                             pb.rows[r].name, ratio, wiesner_ratio_warning));
                 }
         }
+        if (res.floor_points > 0)
+        {
+            res.floor_regions = floor_regions(*sc.gi, res.rows, pb);
+            res.warnings.push_back(floor_warning(res.floor_regions, sc.gi->g->nCols()));
+        }
         if (!finite || sc.diverged)
             res.status = Status::Diverged;
         else if (sc.cancelled)
             res.status = Status::Cancelled;
         else if (sc.converged)
-            res.status = res.floor_points > 0 ? Status::FlowReversal
-                       : res.sonic_points > 0 || !(res.mass_flow_error <= 1e-3) ? Status::Choked
-                                              : Status::Converged;
+            // sonic points first: more mass flow, FlowReversal's remedy, would choke
+            // it more; a mass flow error alone after the floor (at a loose
+            // tol_rel_pos, the stations' mass flows may not have settled yet:
+            // ko_impeller_1 at 105 m/s, 2e-3 at 1e-4, 1e-4 at 1e-6, no sonic point)
+            res.status = res.sonic_points > 0                    ? Status::Choked
+                       : res.floor_points > 0                    ? Status::FlowReversal
+                       : !(res.mass_flow_error <= 1e-3)          ? Status::Choked
+                                                                 : Status::Converged;
         else
             res.status = Status::NotConverged;
         return res;
