@@ -422,6 +422,24 @@ namespace yams
         return t > 0 ? t * t : T{};
     }
 
+    /// The slip factor of blade row `bld` on stream line j, for a trailing edge Vm
+    /// of vm2: BladeInfo::slip_flow with the trailing edge's flow coefficient and
+    /// the metal angle's slope there (one sided, from the station before), or
+    /// BladeInfo::slip.
+    template <typename T>
+    T slip_factor(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int j, T vm2)
+    {
+        const int i2 = bld.i2;
+        const auto &te = g(i2, j);
+        const T l = te.l / g(i2, g.nCols() - 1).l;
+        if (!bld.slip_flow)
+            return bld.slip(l);
+        const auto &b = g(i2 - 1, j);
+        const T dm = te.m - b.m, u2 = std::abs(te.y * te.omg);
+        return bld.slip_flow(l, u2 > 0 ? vm2 / u2 : T{}, te.k, dm > 0 ? (te.k - b.k) / dm : T{},
+                             dm > 0 ? (te.y - b.y) / dm : T{}, te.y);
+    }
+
     /// The share of a row's incidence (the flow's angle at the leading edge less the
     /// metal's) left in the flow's angle at station i of stream line j, in a row of
     /// stations i1 to i2 whose passage is `pitch` wide at the leading edge (rad,
@@ -492,14 +510,14 @@ namespace yams
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
                 // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
-                if (bld && bld->slip)
+                if (bld && bld->has_slip())
                 {
                     const auto &te = g(i2, j);
                     const auto &held = solver_case.slip_vm;
                     const T vm2 = size_t(iB) < held.size() && size_t(j) < held[iB].size() ? held[iB][j] : te.Vm;
                     if (vm2 > 0.)
                     {
-                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
+                        const T sigma = slip_factor(g, *bld, j, vm2);
                         const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
                         g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch, bld->slip_distribution) * (bet2 - te.k);
                     }
@@ -1350,7 +1368,7 @@ namespace yams
           // the slip's trailing edge Vm, held for the iteration
           solver_case.slip_vm.assign(solver_case.bld_info_lst.size(), {});
           for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
-              if (const auto &bld = solver_case.bld_info_lst[b]; bld.slip)
+              if (const auto &bld = solver_case.bld_info_lst[b]; bld.has_slip())
                   for (size_t j = 0; j < nj; j++)
                       solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
           try

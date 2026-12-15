@@ -130,6 +130,9 @@ namespace yams
                     {
                         const T bet2s = te.bet - s * dev(i2);
                         T k2 = bet2s;
+                        // (a slip that depends on the flow, BladeInfo::slip_flow, also
+                        // depends on the angle sought: its caller gives `slip` for
+                        // the design's flow, as yams::api::design_to_direct)
                         if (bld_info.slip && te.Vm > 0.)
                         {
                             const T sigma = bld_info.slip(te.l / g(i2, nj - 1).l);

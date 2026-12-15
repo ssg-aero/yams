@@ -215,6 +215,65 @@ TEST_CASE("design.api_work_coefficient")
 }
 
 // The exit relative flow angle imposed
+// Qiu's slip on a designed row: sigma depends on the metal angle found and on its
+// slope at the trailing edge; the angle given back makes the design's flow again.
+TEST_CASE("design.api_qiu_slip")
+{
+    using namespace yams::api;
+    const double omega = 80000. * std::numbers::pi / 30.;
+    auto psi = [](double l) { return 0.7 - 0.05 * l; };
+    for (auto distribution : {SlipDistribution::CaseyRobinson, SlipDistribution::Linear})
+    {
+        CAPTURE(int(distribution));
+        const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.distribution = distribution, .model = SlipModel::Qiu});
+        auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &bld = res.solver_case.bld_info_lst.front();
+        CHECK(bld.mode == yams::MeridionalBladeMode::DIRECT);
+        REQUIRE(bld.slip);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        std::vector<double> work;
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            const auto &te = g(i_te, j), &b = g(i_te - 1, j);
+            const double l = te.l / g(i_te, nj - 1).l, dm = te.m - b.m, u = omega * te.y;
+            work.push_back(te.H - g(i_le - 1, j).H);
+            // the model at the angle found, and the slip's relation
+            const double sigma = bld.slip(l);
+            CHECK(sigma == doctest::Approx(qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm)).epsilon(1e-9));
+            CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
+            // The slope of the metal angle at the trailing edge is the slip
+            // distribution's: with the slip set in over the last pitch
+            // (CaseyRobinson) the blade turns forward there and Qiu's turning term
+            // takes sigma down to 0.57 to 0.66; taken off from the leading edge
+            // (Linear), 0.87 to 0.95.
+            if (distribution == SlipDistribution::CaseyRobinson)
+                CHECK(sigma < 0.7);
+            else
+                CHECK(sigma > 0.85);
+            CHECK(sigma > 0.5);
+            CHECK(sigma < 0.97);
+        }
+        REQUIRE(res.metal_angles.size() == 1);
+        auto direct = pb;
+        direct.rows[0].design.reset();
+        direct.rows[0].metal_angle = res.metal_angles[0];
+        const auto res_d = solve(direct);
+        REQUIRE(res_d.status == Status::Converged);
+        const auto &gd = *res_d.solver_case.gi->g;
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            // (1.4e-3 at most: the surface's angle differs a little from the grid's,
+            // and so does its slope at the trailing edge)
+            CHECK(gd(i_te, j).H - gd(i_le - 1, j).H == doctest::Approx(work[j]).epsilon(3e-3));
+        }
+    }
+}
+
 TEST_CASE("design.api_beta_out")
 {
     const auto deg = std::numbers::pi / 180.;

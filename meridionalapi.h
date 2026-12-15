@@ -55,12 +55,24 @@ namespace yams::api
     /// or CaseyRobinson
     using yams::SlipDistribution;
 
+    /// The slip model of a row whose slip factor is not given (Slip::model)
+    enum class SlipModel
+    {
+        /// Wiesner (1967), wiesner_slip: the blade count, the trailing edge's metal
+        /// angle and the row's radius ratio; the same sigma at every flow
+        Wiesner,
+        /// Qiu, Japikse, Zhao and Anderson (2011), qiu_slip: also the blade's
+        /// turning at the trailing edge with the flow coefficient there, sigma
+        /// changing with the flow; per stream line
+        Qiu,
+    };
+
     struct Slip
     {
         /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
         /// Wiesner's model (wiesner_slip), for centrifugal impellers only
         std::function<double(double)> factor;
-        /// Wiesner's model only on a clearly centrifugal row, r1 / r2 at most
+        /// The model only on a clearly centrifugal row, r1 / r2 at most
         /// wiesner_ratio_warning (0.9, row_radius_ratio); on any other row no slip,
         /// and solve warns (Result::warnings). For a caller passing the same slip
         /// to all its rows: an axial rotor whose hub rises has r1 / r2 just under
@@ -77,7 +89,47 @@ namespace yams::api
         /// from the leading edge and unloads the whole row (the default before
         /// 2026-12-15).
         SlipDistribution distribution{SlipDistribution::CaseyRobinson};
+        /// The model that gives sigma when `factor` is not given. Qiu's, unlike
+        /// Wiesner's, is not refused on a row that is not centrifugal.
+        SlipModel model{SlipModel::Wiesner};
     };
+
+    /// Qiu, Japikse, Zhao and Anderson's slip factor (Analysis and Validation of a
+    /// Unified Slip Factor Model for Impellers at Design and Off-Design Conditions,
+    /// J. Turbomach. 133, 2011), its radial and blade turning terms:
+    ///   sigma = 1 - F [ pi cos(b) sin(gamma) / Z + s2 phi2 / (4 cos b) dbeta/dm ]
+    ///   F = 1 - sin(pi / Z) sin(pi / Z + b) cos(b) sin(gamma)
+    /// b the backsweep at the trailing edge (rad, the blade's angle from the
+    /// meridional direction, positive against the rotation), Z the blade count,
+    /// gamma the stream line's angle from the axis (sin gamma = dr/dm; 1 radial, 0
+    /// axial), s2 = 2 pi r2 / Z the pitch, phi2 = Vm2 / U2 the flow coefficient,
+    /// `turning` = dbeta/dm (rad/m) the slope along the stream line of the blade
+    /// angle counted positive with the rotation (-b): negative for a backsweep that
+    /// grows towards the trailing edge, which raises sigma, the more so at high
+    /// flow. Held in [0, 1].
+    /// As written by Waesker et al., ETC2021-528, eq. 5 (the original not read); F
+    /// as it reproduces von Backstrom's table 8 (R&D J. SAIMechE 35, 2019: 0.854 at
+    /// Z = 8, b = 0; 0.900 at Z = 16 and 0.396 at Z = 4, b = 22.52 deg), b there
+    /// in absolute value. Left out: the blade thickness's term of F, t2 / (s2 cos b),
+    /// and the passage width's term of sigma (the variation of rho b along m; small
+    /// on a radial machine, Waesker et al.). The model is said to hold for r1 / r2
+    /// under F; this does not check it.
+    inline double qiu_slip(double backsweep, double z, double sin_gamma, double r2, double phi2, double turning)
+    {
+        if (!(z >= 1. && r2 > 0.))
+            throw std::invalid_argument("yams: Qiu's slip needs at least one blade and a trailing edge off the axis");
+        const double a = std::numbers::pi / z, cb = std::cos(backsweep), s2 = 2. * a * r2;
+        const double f = 1. - std::sin(a) * std::sin(a + std::abs(backsweep)) * cb * sin_gamma;
+        return std::clamp(1. - f * (a * cb * sin_gamma + s2 * phi2 / (4. * cb) * turning), 0., 1.);
+    }
+
+    /// Qiu's slip (qiu_slip) as BladeInfo::slip_flow takes it, for z blades: the
+    /// angles signed with the rotation, positive for rpm > 0 as yams' beta.
+    inline auto qiu_slip_flow(double z, double rpm)
+    {
+        return [z, s = rpm < 0. ? -1. : 1.](double, double phi2, double k2, double dk_dm, double sin_gamma, double r2)
+        { return qiu_slip(-s * k2, z, sin_gamma, r2, phi2, s * dk_dm); };
+    }
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
     /// its correction takes sigma down to 0 as r1 / r2 goes to 1 (0.25 for 12
@@ -1705,8 +1757,11 @@ namespace yams::api
                     const double z = effective_blade_count(row);
                     const bool centrifugal = r1 > 0. && r1 < r2;
                     // with centrifugal_only, Wiesner only on a clearly centrifugal row
-                    const bool wiesner = row.slip->centrifugal_only ? r1 > 0. && r1 <= wiesner_ratio_warning * r2 : centrifugal;
-                    if (!centrifugal && !row.slip->centrifugal_only)
+                    const bool qiu = row.slip->model == SlipModel::Qiu;
+                    const bool wiesner = row.slip->centrifugal_only ? r1 > 0. && r1 <= wiesner_ratio_warning * r2 : centrifugal || qiu;
+                    if (qiu && row.rpm == 0.)
+                        throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: Qiu's slip is a model of rotors");
+                    if (!centrifugal && !row.slip->centrifugal_only && !qiu)
                         throw std::invalid_argument("yams: blade row " + row.name +
                                                     " is not centrifugal (r1 = " + std::to_string(r1) + ", r2 = " + std::to_string(r2) +
                                                     "): Wiesner's slip is a model of centrifugal impellers, give the slip factor "
@@ -1715,8 +1770,13 @@ namespace yams::api
                     // (a designed row has no metal angle yet: design_to_direct sets its
                     // slip factor from the angle it finds)
                     if (wiesner && !row.design)
-                        b.slip = [k = row.metal_angle, z, r1, r2](double l)
-                        { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
+                    {
+                        if (qiu)
+                            b.slip_flow = qiu_slip_flow(z, row.rpm);
+                        else
+                            b.slip = [k = row.metal_angle, z, r1, r2](double l)
+                            { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
+                    }
                 }
             }
             blades.push_back(b);
@@ -1936,7 +1996,8 @@ namespace yams::api
             if (!row.design || bld.mode == MeridionalBladeMode::DIRECT || !row.slip || row.slip->factor)
                 continue;
             const double ratio = rms(bld.i1) / rms(bld.i2);
-            const bool wiesner = row.slip->centrifugal_only ? ratio > 0. && ratio <= wiesner_ratio_warning : ratio > 0. && ratio < 1.;
+            const bool qiu = row.slip->model == SlipModel::Qiu;
+            const bool wiesner = row.slip->centrifugal_only ? ratio > 0. && ratio <= wiesner_ratio_warning : (ratio > 0. && ratio < 1.) || qiu;
             if (!wiesner)
                 continue;
             const double z = effective_blade_count(row);
@@ -1945,6 +2006,35 @@ namespace yams::api
             {
                 const auto &te = g(bld.i2, j);
                 l[j] = te.l / g(bld.i2, nj - 1).l;
+                if (qiu)
+                {
+                    // Qiu: sigma also takes the metal angle's slope at the trailing
+                    // edge, between the station before it and the edge as DIRECT
+                    // reads it (slip_factor), the angle before being the flow's less
+                    // the slip's share there (slip_weight). Under-relaxed: with the
+                    // slip set in over the last pitch the slope moves with sigma.
+                    const auto &b = g(bld.i2 - 1, j);
+                    const double dm = te.m - b.m, u2 = te.y * te.omg, sgn = row.rpm < 0. ? -1. : 1.;
+                    const double w = slip_weight(g, int(bld.i2) - 1, int(bld.i1), int(bld.i2), int(j), bld.slip_pitch, bld.slip_distribution);
+                    auto model = [&](double k2)
+                    {
+                        const double k_before = b.bet - w * (te.bet - k2);
+                        return qiu_slip(-sgn * k2, z, (te.y - b.y) / dm, te.y, te.Vm / std::abs(u2), sgn * (k2 - k_before) / dm);
+                    };
+                    double k2 = te.bet;
+                    sigma[j] = model(k2);
+                    if (te.Vm > 0. && u2 != 0.)
+                        for (int it = 0; it < 500; it++)
+                        {
+                            const double k2_new = std::atan(std::tan(te.bet) + (1. - sigma[j]) * u2 / te.Vm);
+                            const double sigma_new = model(k2_new);
+                            const bool done = std::abs(sigma_new - sigma[j]) < 1e-13;
+                            sigma[j] += 0.5 * (sigma_new - sigma[j]);
+                            if (done)
+                                break;
+                        }
+                    continue;
+                }
                 // sigma and k2 together: sigma changes little with k2 (as the square
                 // root of its cosine), a fixed point converges in a few steps
                 double k2 = te.bet;
@@ -2274,7 +2364,7 @@ namespace yams::api
                         res.warnings.push_back(std::format(
                             "blade row {}: not centrifugal (r1 / r2 = {:.3f}, over {}): no slip there (Slip::centrifugal_only)",
                             pb.rows[r].name, ratio, wiesner_ratio_warning));
-                    else if (ratio > wiesner_ratio_warning)
+                    else if (ratio > wiesner_ratio_warning && pb.rows[r].slip->model == SlipModel::Wiesner)
                         res.warnings.push_back(std::format(
                             "blade row {}: Wiesner's slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
                             "(sigma falls to 0 as r1 / r2 goes to 1): give the slip factor",

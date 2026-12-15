@@ -462,6 +462,35 @@ double effective_blade_count(const BladeRow &row);
   - **Décision de Sébastien (2026-12-15) : `CaseyRobinson` par défaut** dans l'API
     (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
     défaut au niveau du solveur.
+- **Modèle de glissement de Qiu (`Slip::model = SlipModel::Qiu`, 2026-12-15) :**
+  Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 2011), termes radial et de
+  courbure de l'aube (`qiu_slip`) :
+  σ = 1 − F [π cos b sin γ / Z + s₂ φ₂ / (4 cos b) · dβ/dm],
+  F = 1 − sin(π/Z) sin(π/Z + b) cos b sin γ, b la flèche arrière au BF, s₂ le pas,
+  φ₂ = Vm₂/U₂, dβ/dm la pente de l'angle d'aube au BF (négative si la flèche
+  arrière croît vers le BF : σ monte, d'autant plus que le débit est fort).
+  Wiesner reste le défaut.
+  - **Sources :** l'article d'origine n'a pas été lu. La formule est celle que
+    donnent Waesker et al. (ETC2021-528, éq. 5) ; F reproduit le tableau 8 de von
+    Backström (R&D J. SAIMechE 35, 2019 : 0,854 ; 0,900 ; 0,396) et σ = 0,665 à
+    Z = 8, aubes radiales. Laissés de côté : l'épaisseur d'aube dans F
+    (t₂ / (s₂ cos b)) et le terme de variation de largeur de veine (ρb le long de
+    m), dit petit pour une machine radiale. Le domaine annoncé (r₁/r₂ < F) n'est
+    pas contrôlé. À vérifier sur l'article avant de s'y fier pour un dessin.
+  - **Direct :** σ par ligne de courant, réévalué à chaque itération avec le Vm du
+    BF (`BladeInfo::slip_flow`, `slip_factor`), la pente de l'angle métal prise
+    entre l'avant-dernière station et le BF. Gabarit centrifuge (12 aubes, flèche
+    arrière qui diminue vers le BF), incompressible : σ = 0,795 / 0,776 / 0,762
+    (moyeu / mi-hauteur / carter) à 85 m/s et 0,791 / 0,767 / 0,748 à 110 m/s,
+    contre 0,837 pour Wiesner ; travail à mi-hauteur 97 500 J/kg contre 108 000.
+    Mêmes statuts et nombres d'itérations que Wiesner.
+  - **Conception :** σ et l'angle métal par point fixe sous-relaxé
+    (`design_to_direct`) ; l'angle rendu redonne le travail à 1,4·10⁻³ près en
+    direct. **Mais σ dépend alors de la répartition du glissement**, qui fixe la
+    pente de l'angle métal au BF : 0,57 à 0,66 avec `CaseyRobinson` (l'aube tourne
+    vers l'avant sur le dernier pas pour défaire le glissement, ce que le terme de
+    courbure de Qiu pénalise), 0,87 à 0,95 avec `Linear`. Couplage à trancher
+    avant d'utiliser Qiu en conception.
 - **Mélange de l'incidence (`Options::incidence_blending`, 2026-12-15) :** en mode
   direct, l'écoulement prenait l'angle métal dès la première station après le BA,
   toute l'incidence étant tournée là quel que soit l'espacement des stations. Avec

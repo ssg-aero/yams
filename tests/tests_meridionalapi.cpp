@@ -2176,6 +2176,91 @@ TEST_CASE("meridionalapi.c_of_z_flat_wall")
     CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
 }
 
+TEST_CASE("meridionalapi.qiu_slip")
+{
+    using namespace yams::api;
+    const auto deg = std::numbers::pi / 180.;
+    // Without blade turning: the radial term, sigma = 1 - F pi cos(b) / Z. Von
+    // Backstrom (2019), table 8: F = 0.854 and sigma = 0.665 at Z = 8, radial blades;
+    // F = 0.900 at Z = 16 and 0.396 at Z = 4, 22.52 deg of backsweep
+    CHECK(qiu_slip(0., 8., 1., 0.078, 0.186, 0.) == doctest::Approx(0.665).epsilon(1e-3));
+    auto shape = [](double b, double z) { return (1. - qiu_slip(b, z, 1., 0.1, 0.2, 0.)) * z / (std::numbers::pi * std::cos(b)); };
+    CHECK(shape(0., 8.) == doctest::Approx(0.854).epsilon(1e-3));
+    CHECK(shape(22.52 * deg, 16.) == doctest::Approx(0.900).epsilon(1e-3));
+    CHECK(shape(22.52 * deg, 4.) == doctest::Approx(0.396).epsilon(2e-3));
+    // the sign of the backsweep does not change F
+    CHECK(shape(-22.52 * deg, 16.) == doctest::Approx(shape(22.52 * deg, 16.)).epsilon(1e-12));
+    // axial (sin gamma = 0), no turning: no slip
+    CHECK(qiu_slip(30. * deg, 12., 0., 0.05, 0.3, 0.) == 1.);
+    // a backsweep growing towards the trailing edge (turning < 0) raises sigma, the
+    // more so at high flow; one that lessens lowers it
+    const double s0 = qiu_slip(30. * deg, 12., 1., 0.05, 0.3, 0.);
+    CHECK(qiu_slip(30. * deg, 12., 1., 0.05, 0.3, -10.) > s0 + 0.01);
+    CHECK(qiu_slip(30. * deg, 12., 1., 0.05, 0.6, -10.) > qiu_slip(30. * deg, 12., 1., 0.05, 0.3, -10.) + 0.01);
+    CHECK(qiu_slip(30. * deg, 12., 1., 0.05, 0.3, 10.) < s0 - 0.01);
+    // more blades, less slip; held in [0, 1]
+    CHECK(qiu_slip(30. * deg, 24., 1., 0.05, 0.3, 0.) > s0 + 0.05);
+    CHECK(qiu_slip(30. * deg, 12., 1., 0.05, 0.6, -1000.) == 1.);
+    CHECK(qiu_slip(30. * deg, 12., 1., 0.05, 0.6, 1000.) == 0.);
+    CHECK_THROWS_AS(qiu_slip(0., 0., 1., 0.05, 0.3, 0.), std::invalid_argument);
+
+    // The centrifugal impeller (12 blades, 30 deg of backsweep lessening towards the
+    // trailing edge), incompressible: sigma per stream line, from the trailing
+    // edge's own flow, falling as the flow rises (Wiesner: 0.837 at every flow)
+    std::vector<double> sigma_mid;
+    for (double vm : {85., 110.})
+    {
+        CAPTURE(vm);
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = vm;
+        pb.options.compressible = false;
+        pb.rows[0].slip = Slip{.model = SlipModel::Qiu};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        CHECK(res.warnings.empty());
+        const auto &g = *res.solver_case.gi->g;
+        const auto [i_le, i_te] = res.rows[0];
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            CAPTURE(j);
+            const auto &te = g(i_te, j), &b = g(i_te - 1, j);
+            const double u = te.y * te.omg, dm = te.m - b.m;
+            const double sigma = qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm);
+            CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-4));
+            CHECK(sigma > 0.7);
+            CHECK(sigma < 0.82);
+            if (j == g.nCols() / 2)
+                sigma_mid.push_back(sigma);
+        }
+    }
+    // 0.776 and 0.767
+    CHECK(sigma_mid[1] < sigma_mid[0] - 0.005);
+
+    // the mirrored impeller: the same slip
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = -80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].metal_angle = [k = pb.rows[0].metal_angle](double m, double l) { return -k(m, l); };
+        pb.rows[0].slip = Slip{.model = SlipModel::Qiu};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const auto &te = g(res.rows[0].i_te, g.nCols() / 2);
+        CHECK((te.Vu - te.Vm * std::tan(te.k)) / (te.y * te.omg) == doctest::Approx(sigma_mid[0]).epsilon(1e-3));
+    }
+
+    // a row that does not rotate: refused
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 0.;
+        pb.rows[0].slip = Slip{.model = SlipModel::Qiu};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+    }
+}
+
 TEST_CASE("meridionalapi.incidence_blending")
 {
     // Casey and Robinson's inlet blending factor: (1 - x)^3 over one blade pitch of

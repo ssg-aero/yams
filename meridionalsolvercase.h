@@ -138,6 +138,14 @@ namespace yams
         /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
         /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
         std::function<T(T)> slip;
+        /// A slip factor that depends on the flow, in place of `slip` when given:
+        /// sigma(l, phi2, k2, dk/dm, sin gamma, r2), l as for `slip`, phi2 = Vm2 /
+        /// |U2| the trailing edge's flow coefficient (Vm2 held for the iteration,
+        /// SolverCase::slip_vm), k2 the metal angle there (rad), dk/dm its slope
+        /// along the stream line (rad/m), sin gamma = dr/dm there and r2 its radius
+        /// (slip_factor). Qiu's model, yams::api::qiu_slip.
+        std::function<T(T, T, T, T, T, T)> slip_flow;
+        bool has_slip() const { return bool(slip) || bool(slip_flow); }
         /// How the slip sets in along the row (slip_weight)
         SlipDistribution slip_distribution{SlipDistribution::Linear};
         /// The angular width of the passage between blades at the trailing edge, rad
