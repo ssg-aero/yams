@@ -425,18 +425,23 @@ namespace yams::api
         size_t points{};   ///< its points at the floor
         std::array<double, 2> first{};  ///< (z, r) of its first floor point, by station then stream line
         std::array<double, 2> last{};   ///< (z, r) of its last
+        /// the box of all its floor points, (z, r) at its lower corner and at its
+        /// upper one: the zone to show (first and last do not bound it)
+        std::array<double, 2> box_min{};
+        std::array<double, 2> box_max{};
         /// its blade row (an index in Problem::rows and Result::rows), none in a duct
         std::optional<size_t> row;
         /// its place in words: "in blade row R", or "between the trailing edge of
         /// blade row R and the outlet station" (the hard stations around it)
         std::string place;
-        /// The share of the mass flow, and of the station's area 2 pi int r dl, in
-        /// the stream tubes next to its floor points (between a floor point's stream
-        /// line and its neighbours), the largest over its stations: in [0, 1]. On
-        /// Turbo Blade Forge's ko_impeller_1 at 100 m/s, in its bend: the last tube,
-        /// 0.1 of the mass flow (11 stream lines), up to 0.43 of the area.
-        double mass_share{};
-        double area_share{};
+        /// The share of a station's area 2 pi int r dl where Vm is below
+        /// low_vm_fraction (half) of its area averaged Vm, Vm and r linear between the
+        /// stream lines, the largest over its stations (low_vm_area_share): in
+        /// [0, 1], the size of the slow zone, converged with the stream lines from
+        /// the default 11 (to about 0.02). It counts the whole station, the floor
+        /// points' zone and any other slow part. On Turbo Blade Forge's
+        /// ko_impeller_1 at 100 m/s: 0.45 in its bend, 0.16 at its outlet.
+        double low_vm_area_share{};
         /// Across its first station, by the trapezoidal rule: the mass averaged
         /// Vm^2 / 2, J/kg, and in a duct the spread of the effective total enthalpy
         /// H - int (Vu / r) d(r Vu) from the hub, J/kg. Without curvature nor losses
@@ -1800,6 +1805,61 @@ namespace yams::api
         return rms(rows[row].i_le) / rms(rows[row].i_te);
     }
 
+    /// The fraction of a station's area averaged Vm below which Vm counts as slow
+    /// in FloorRegion::low_vm_area_share: half, a meridional kinetic energy under a
+    /// quarter of the mean.
+    /// - The share converges with the stream lines from the default 11. On Turbo
+    ///   Blade Forge's demo channel at 50 m/s, the run along the shroud in the rotor
+    ///   gives 0.207, 0.242, 0.258, 0.252, 0.248 at 6, 8, 11, 16, 21 stream lines;
+    ///   on ko_impeller_1 at 100 m/s, the bend's 0.331, 0.453, 0.439, 0.429 at 6,
+    ///   11, 16, 21.
+    /// - A lower fraction does not: it falls into the dip next to the floor's
+    ///   stream line, whose Vm the stream lines do not resolve and which keeps
+    ///   falling as they refine (15, 11, 8 m/s at 6, 11, 21 stream lines on the demo
+    ///   channel's shroud). At 0.1 the share is 0 but on 3 to 8 stream lines; at 0.3
+    ///   it goes from 0.072 to 0.125 between 11 and 21.
+    /// - The cost: a valid profile has slow parts too, the demo channel 0.105 at
+    ///   80 m/s, Rotor 37 at design 0. The share is the size of the slow zone around
+    ///   the floor points, not a criterion of stall; the floor points are.
+    inline constexpr double low_vm_fraction = 0.5;
+
+    /// The share of station i's area 2 pi int r dl where Vm is below fraction of
+    /// its area averaged Vm, Vm and r linear between the stream lines (0 without
+    /// area).
+    inline double low_vm_area_share(const MeridionalGrid<double> &g, size_t i, double fraction = low_vm_fraction)
+    {
+        const size_t nj = g.nCols();
+        double area = 0., vm_area = 0.;
+        for (size_t j = 1; j < nj; j++)
+        {
+            const auto &a = g(i, j - 1), &b = g(i, j);
+            const double da = std::numbers::pi * (a.y + b.y) * std::hypot(b.x - a.x, b.y - a.y);
+            area += da;
+            vm_area += 0.5 * (a.Vm + b.Vm) * da;
+        }
+        if (area <= 0.)
+            return 0.;
+        const double vm_low = fraction * vm_area / area;
+        double low = 0.;
+        for (size_t j = 1; j < nj; j++)
+        {
+            const auto &a = g(i, j - 1), &b = g(i, j);
+            const double len = std::hypot(b.x - a.x, b.y - a.y);
+            const bool a_low = a.Vm < vm_low, b_low = b.Vm < vm_low;
+            if (a_low && b_low)
+                low += std::numbers::pi * (a.y + b.y) * len;
+            else if (a_low || b_low)
+            {
+                // the part from the slow end to where Vm crosses vm_low
+                const auto &s = a_low ? a : b, &f = a_low ? b : a;
+                const double t = (vm_low - s.Vm) / (f.Vm - s.Vm);
+                const double r_cut = s.y + t * (f.y - s.y);
+                low += std::numbers::pi * (s.y + r_cut) * t * len;
+            }
+        }
+        return low / area;
+    }
+
     /// The runs of stations with points at the Vm floor (Result::floor_regions): in
     /// one place of the channel each, a blade row (its edges included) or the duct
     /// between two hard stations (FloorRegion).
@@ -1834,22 +1894,6 @@ namespace yams::api
         };
         auto floored = [&](size_t i, size_t j) { return floor[i * nj + j] == 1; };
         auto any = [&](size_t i) { return std::ranges::contains(floor.subspan(i * nj, nj), 1); };
-        // the shares of the mass flow and of the area of station i in the stream
-        // tubes next to its floor points
-        auto shares = [&](size_t i)
-        {
-            double q = 0., q_floor = 0., a = 0., a_floor = 0.;
-            for (size_t j = 1; j < nj; j++)
-            {
-                const auto &p0 = g(i, j - 1), &p1 = g(i, j);
-                const double dq = std::abs(p1.q - p0.q);
-                const double da = std::numbers::pi * (p0.y + p1.y) * std::hypot(p1.x - p0.x, p1.y - p0.y);
-                q += dq, a += da;
-                if (floored(i, j - 1) || floored(i, j))
-                    q_floor += dq, a_floor += da;
-            }
-            return std::pair{q > 0. ? q_floor / q : 0., a > 0. ? a_floor / a : 0.};
-        };
         for (size_t i = 0; i < ni;)
         {
             if (!any(i))
@@ -1870,19 +1914,20 @@ namespace yams::api
                     if (floored(i1, j))
                     {
                         fr.j_first = std::min(fr.j_first, j), fr.j_last = std::max(fr.j_last, j), fr.points++;
+                        const std::array p{g(i1, j).x, g(i1, j).y};
                         if (first)
-                            fr.first = {g(i1, j).x, g(i1, j).y}, first = false;
-                        fr.last = {g(i1, j).x, g(i1, j).y};
+                            fr.first = fr.box_min = fr.box_max = p, first = false;
+                        fr.last = p;
+                        for (size_t c = 0; c < 2; c++)
+                            fr.box_min[c] = std::min(fr.box_min[c], p[c]), fr.box_max[c] = std::max(fr.box_max[c], p[c]);
                     }
-                const auto [m, a] = shares(i1);
-                fr.mass_share = std::max(fr.mass_share, m), fr.area_share = std::max(fr.area_share, a);
+                fr.low_vm_area_share = std::max(fr.low_vm_area_share, low_vm_area_share(g, i1));
             }
             fr.i_last = i1 - 1;
             // across the run's first station, by the trapezoidal rule: the mass
             // averaged Vm^2 / 2 (q, the mass flow from the hub), and the effective
             // total enthalpy H - int (Vu / r) d(r Vu) from the hub
-            double k = 0., m = 0., swirl = 0.;
-            std::vector<double> e{g(i, 0).H};
+            double k = 0., m = 0., swirl = 0., e_min = g(i, 0).H, e_max = e_min;
             auto vu_r = [](const auto &p) { return p.y > 0. ? p.Vu / p.y : 0.; };
             for (size_t j = 1; j < nj; j++)
             {
@@ -1891,14 +1936,11 @@ namespace yams::api
                 k += dq * 0.25 * (a.Vm * a.Vm + b.Vm * b.Vm);
                 m += dq;
                 swirl += 0.5 * (vu_r(a) + vu_r(b)) * (b.y * b.Vu - a.y * a.Vu);
-                e.push_back(b.H - swirl);
+                e_min = std::min(e_min, b.H - swirl), e_max = std::max(e_max, b.H - swirl);
             }
             fr.mean_kinetic = m > 0. ? k / m : 0.;
             if (!fr.row)
-            {
-                const auto [e_min, e_max] = std::ranges::minmax(e);
                 fr.effective_spread = e_max - e_min;
-            }
             regions.push_back(std::move(fr));
             i = i1;
         }
@@ -1907,12 +1949,14 @@ namespace yams::api
 
     /// Result::floor_regions in words (Result::warnings): the floor points, then
     /// the first four regions with their stations, place, stream lines, (z, r),
-    /// shares of the mass flow and area, mean Vm^2 / 2 and, in a duct, effective
-    /// total enthalpy spread.
+    /// share of the area where Vm is low, mean Vm^2 / 2 and, in a duct, effective
+    /// total enthalpy spread. Empty without regions.
     inline std::string floor_warning(const std::vector<FloorRegion> &regions, size_t n_streams)
     {
         auto line = [n_streams](size_t j)
         { return j == 0 ? std::string("0 (hub)") : j + 1 == n_streams ? std::format("{} (shroud)", j) : std::to_string(j); };
+        if (regions.empty())
+            return {};
         size_t n = 0;
         for (const auto &fr : regions)
             n += fr.points;
@@ -1926,14 +1970,14 @@ namespace yams::api
                                   *fr.effective_spread, fr.mean_kinetic)
                     : std::format("mean Vm^2 / 2 {:.0f} J/kg", fr.mean_kinetic);
             s += std::format(
-                "{}{} at station{} {}, {}, stream line{} {}, (z, r) = ({:.4g}, {:.4g}){}, {:.0f} % of the mass flow, "
-                "{:.0f} % of the area (across station {}: {})",
+                "{}{} at station{} {}, {}, stream line{} {}, (z, r) = ({:.4g}, {:.4g}){}, Vm below {:.0f} % of its mean "
+                "on {:.0f} % of the area (across station {}: {})",
                 r ? "; " : "", fr.points, fr.i_last > fr.i_first ? "s" : "",
                 fr.i_last > fr.i_first ? std::format("{} to {}", fr.i_first, fr.i_last) : std::to_string(fr.i_first), fr.place,
                 fr.j_last > fr.j_first ? "s" : "",
                 fr.j_last > fr.j_first ? line(fr.j_first) + " to " + line(fr.j_last) : line(fr.j_first), fr.first[0],
                 fr.first[1], fr.points > 1 ? std::format(" to ({:.4g}, {:.4g})", fr.last[0], fr.last[1]) : std::string{},
-                100. * fr.mass_share, 100. * fr.area_share, fr.i_first, energy);
+                100. * low_vm_fraction, 100. * fr.low_vm_area_share, fr.i_first, energy);
         }
         if (regions.size() > 4)
             s += std::format("; and {} more run{} of stations", regions.size() - 4, regions.size() > 5 ? "s" : "");

@@ -808,14 +808,30 @@ Le bilan de Vm²/2 du moyeu au shroud, à 100 m/s, terme par terme le long des s
   - Chaque suite donne ses stations et ses lignes de courant, ses points, les (z, r)
     du premier et du dernier, sa rangée (ou aucune dans un conduit) et son endroit en
     mots.
-  - Elle donne aussi la part du débit et celle de la section des tubes de courant
-    voisins de ses points, la plus grande sur ses stations. Sur ko_impeller_1 à
-    100 m/s, au coude, le dernier tube porte 10 % du débit et occupe jusqu'à 43 % de
-    la section.
+  - Elle donne aussi une boîte (z, r) de tous ses points au plancher, pour surligner
+    la zone : le premier et le dernier point ne la bornent pas.
+  - Elle donne la part de section de la station où Vm passe sous la moitié de la Vm
+    moyenne de la station (`low_vm_fraction`), avec Vm et r linéaires entre les
+    lignes de courant. C'est la plus grande sur ses stations.
+    - Cette part converge avec le nombre de lignes de courant à partir des 11 par
+      défaut, à 0,02 près. Sur le canal de démo de tbf à 50 m/s, la suite au shroud
+      dans le rotor donne 0,207, 0,242, 0,258, 0,252 et 0,248 pour 6, 8, 11, 16 et
+      21 lignes.
+    - La première version (55f92ee) donnait la part des tubes voisins des points au
+      plancher. Elle dépendait du maillage : 0,36, 0,24 et 0,16 de la section pour 6,
+      11 et 21 lignes, et une part de débit de 1/(n − 1) par ligne au plancher.
+    - Une fraction plus basse ne converge pas. Elle tombe dans le creux voisin de la
+      ligne au plancher, que les lignes ne résolvent pas : sa Vm baisse quand on
+      raffine (15, 11 et 8 m/s pour 6, 11 et 21 lignes). À 0,3, la part passe de 0,072
+      à 0,125 entre 11 et 21 lignes.
+    - Le prix : un profil valide a aussi des zones lentes. Le canal de démo à 80 m/s
+      donne 0,105, Rotor 37 au point nominal 0. La part mesure la taille de la zone
+      lente, pas le décollement : ce sont les points au plancher qui le disent.
+    - Sur ko_impeller_1 à 100 m/s, la part vaut 0,45 au coude et 0,16 en sortie.
   - Elle donne enfin le Vm²/2 moyen et, dans un conduit, l'écart d'enthalpie effective
     en travers de sa première station.
   - L'avertissement est écrit à partir de `floor_regions`, ses quatre premières
-    suites : les deux ne peuvent pas diverger.
+    suites : les deux ne peuvent pas diverger. Sans suite, il est vide.
   - `Result` n'est pas exposé en Python : pas de binding à changer.
 - Point ouvert : un modèle de mélange en envergure (Adkins et Smith, Gallimore)
   réduirait l'écart d'enthalpie en aval des roues. C'est lui, plutôt qu'un réglage du

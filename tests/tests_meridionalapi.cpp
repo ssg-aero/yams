@@ -1400,8 +1400,9 @@ namespace
 namespace
 {
     // Result::floor_regions against vm_floor: in the order of the stations, the
-    // points summing to floor_points, each in [i_first, i_last] x [j_first, j_last],
-    // the shares in ]0, 1], the effective spread in a duct only
+    // points summing to floor_points, each in [i_first, i_last] x [j_first, j_last]
+    // and in the box, the share of slow area in [0, 1], the effective spread in a
+    // duct only
     void check_floor_regions(const yams::api::Result &res)
     {
         const auto &g = *res.solver_case.gi->g;
@@ -1423,13 +1424,25 @@ namespace
                         inside++;
                         CHECK(j >= fr.j_first);
                         CHECK(j <= fr.j_last);
+                        for (size_t c = 0; c < 2; c++)
+                        {
+                            const double x = c == 0 ? g(i, j).x : g(i, j).y;
+                            CHECK(x >= fr.box_min[c]);
+                            CHECK(x <= fr.box_max[c]);
+                        }
                     }
             CHECK(inside == fr.points);
             CHECK(fr.points > 0);
-            CHECK(fr.mass_share > 0.);
-            CHECK(fr.mass_share <= 1.);
-            CHECK(fr.area_share > 0.);
-            CHECK(fr.area_share <= 1.);
+            CHECK(fr.low_vm_area_share >= 0.);
+            CHECK(fr.low_vm_area_share <= 1.);
+            // the box is the floor points' own: first and last in it, its corners reached
+            for (size_t c = 0; c < 2; c++)
+            {
+                CHECK(fr.box_min[c] <= fr.first[c]);
+                CHECK(fr.first[c] <= fr.box_max[c]);
+                CHECK(fr.box_min[c] <= fr.last[c]);
+                CHECK(fr.last[c] <= fr.box_max[c]);
+            }
             CHECK(fr.mean_kinetic > 0.);
             CHECK(fr.effective_spread.has_value() == !fr.row.has_value());
             CHECK(fr.place.starts_with(fr.row ? "in blade row " : "between "));
@@ -1479,10 +1492,15 @@ TEST_CASE("meridionalapi.flow_reversal")
     CHECK(regions[2].i_first == res.rows[0].i_te + 1);
     CHECK(regions[2].i_last == regions[2].i_first);
     CHECK(regions[2].j_last == 0);
-    // a floor point at the hub only: the first stream tube, a tenth of the mass flow
-    // (11 stream lines, each tube the same mass flow), more of the area (slower)
-    CHECK(regions[2].mass_share == doctest::Approx(0.1).epsilon(0.02));
-    CHECK(regions[2].area_share > regions[2].mass_share);
+    // the slow zones, Vm under half the station's mean: a quarter of the area in
+    // the rotor along the shroud, about 15 % along the hub, in and after it
+    CHECK(regions[0].low_vm_area_share == doctest::Approx(0.258).epsilon(0.01));
+    CHECK(regions[1].low_vm_area_share == doctest::Approx(0.152).epsilon(0.01));
+    CHECK(regions[2].low_vm_area_share == doctest::Approx(0.148).epsilon(0.01));
+    // the box: the shroud run's 4 points (stations 11 to 14), z from 0.55 to 0.7
+    CHECK(regions[0].box_min[0] == doctest::Approx(0.55));
+    CHECK(regions[0].box_max[0] == doctest::Approx(0.7));
+    CHECK(regions[0].box_min[1] < regions[0].box_max[1]);
     // after the rotor, the effective total enthalpy's spread: H's, 49 kJ/kg, less the
     // swirl's int (Vu / r) d(r Vu), about 43 kJ/kg, over the mean Vm^2 / 2. None in
     // the rotor, where the blade force enters the balance.
@@ -1499,13 +1517,14 @@ TEST_CASE("meridionalapi.flow_reversal")
     CHECK(where.starts_with(std::to_string(res.floor_points) + " points where the radial equilibrium gives no positive Vm"));
     CHECK(where.find("in blade row Rotor 1, stream line 10 (shroud), (z, r) = ") != std::string::npos);
     CHECK(where.find(std::format("between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub), "
-                                 "(z, r) = ({:.4g}, {:.4g}), {:.0f} % of the mass flow, {:.0f} % of the area (across station "
+                                 "(z, r) = ({:.4g}, {:.4g}), Vm below 50 % of its mean on {:.0f} % of the area (across station "
                                  "{}: effective total enthalpy spread, H - int (Vu / r) d(r Vu), {:.0f} J/kg, mean Vm^2 / 2 "
                                  "{:.0f} J/kg)",
-                                 regions[2].first[0], regions[2].first[1], 100. * regions[2].mass_share,
-                                 100. * regions[2].area_share, regions[2].i_first, *regions[2].effective_spread,
+                                 regions[2].first[0], regions[2].first[1], 100. * regions[2].low_vm_area_share,
+                                 regions[2].i_first, *regions[2].effective_spread,
                                  regions[2].mean_kinetic)) != std::string::npos);
     CHECK(where.find("effective") == where.rfind("effective")); // only after the rotor
+    CHECK(yams::api::floor_warning({}, nj).empty());
 
     // Less still: along the hub too, towards the trailing edge, a run of its own
     res = yams::api::solve(tbf_demo(40.));
@@ -1524,6 +1543,37 @@ TEST_CASE("meridionalapi.flow_reversal")
     CHECK(res.status == yams::api::Status::Converged);
     CHECK(res.floor_points == 0);
     CHECK(res.floor_regions.empty());
+}
+
+TEST_CASE("meridionalapi.floor_regions_stream_lines")
+{
+    // FloorRegion::low_vm_area_share, the share of the area where Vm is under half
+    // the station's mean, does not depend on the stream lines from the default 11:
+    // on the demo channel at 50 m/s, the rotor's runs along the shroud and the hub
+    // give 0.207, 0.242, 0.258, 0.252, 0.248 and 0.103, 0.134, 0.152, 0.161, 0.161
+    // at 6, 8, 11, 16, 21 stream lines (the neighbours' tubes of 55f92ee gave 0.36,
+    // 0.24, 0.16 of the area at 6, 11, 21)
+    std::vector<double> shroud, hub;
+    for (size_t n : {11, 16, 21})
+    {
+        auto pb = tbf_demo(50.);
+        pb.options.n_streams = n;
+        const auto res = yams::api::solve(pb);
+        CAPTURE(n);
+        CHECK(res.status == yams::api::Status::FlowReversal);
+        check_floor_regions(res);
+        for (const auto &fr : res.floor_regions)
+            if (fr.row == 0 && fr.j_first == n - 1)
+                shroud.push_back(fr.low_vm_area_share);
+            else if (fr.row == 0 && fr.j_last == 0)
+                hub.push_back(fr.low_vm_area_share);
+    }
+    REQUIRE(shroud.size() == 3);
+    REQUIRE(hub.size() == 3);
+    const auto [s_min, s_max] = std::ranges::minmax(shroud);
+    const auto [h_min, h_max] = std::ranges::minmax(hub);
+    CHECK(s_max - s_min < 0.02);
+    CHECK(h_max - h_min < 0.02);
 }
 
 TEST_CASE("meridionalapi.choked_before_flow_reversal")
