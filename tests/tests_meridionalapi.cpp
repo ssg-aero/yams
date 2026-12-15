@@ -1422,8 +1422,24 @@ TEST_CASE("meridionalapi.flow_reversal")
     const std::string where = res.warnings.back();
     CAPTURE(where);
     CHECK(where.starts_with(std::to_string(res.floor_points) + " points where the radial equilibrium gives no positive Vm"));
-    CHECK(where.find("in blade row Rotor 1, stream line 10 (shroud)") != std::string::npos);
-    CHECK(where.find("total enthalpy spread") != std::string::npos);
+    CHECK(where.find("in blade row Rotor 1, stream line 10 (shroud), (z, r) = ") != std::string::npos);
+    CHECK(where.find("(across station 11: mean Vm^2 / 2 ") != std::string::npos);
+    // after the rotor, the effective total enthalpy's spread: H's, 49 kJ/kg, less the
+    // swirl's int (Vu / r) d(r Vu), about 43 kJ/kg (5878 J/kg), over the mean
+    // Vm^2 / 2 (3010 J/kg). Not in the rotor, where the blade force enters the balance.
+    const std::string after = "between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub), "
+                              "(z, r) = (1.55, 0.3713) (across station 31: effective total enthalpy spread, H - int (Vu / r) "
+                              "d(r Vu), ";
+    const auto at = where.find(after);
+    REQUIRE(at != std::string::npos);
+    size_t used = 0;
+    const double spread = std::stod(where.substr(at + after.size()), &used);
+    const std::string kinetic = " J/kg, mean Vm^2 / 2 ";
+    REQUIRE(where.compare(at + after.size() + used, kinetic.size(), kinetic) == 0);
+    const double mean_k = std::stod(where.substr(at + after.size() + used + kinetic.size()));
+    CHECK(spread == doctest::Approx(5878.).epsilon(0.01));
+    CHECK(mean_k == doctest::Approx(3010.).epsilon(0.01));
+    CHECK(where.find("effective") == where.rfind("effective")); // only after the rotor
 
     // Less still: along the hub too, towards the trailing edge, a run of its own
     res = yams::api::solve(tbf_demo(40.));
@@ -1442,12 +1458,13 @@ TEST_CASE("meridionalapi.flow_reversal")
 TEST_CASE("meridionalapi.choked_before_flow_reversal")
 {
     // The channel contracted downstream of the rotor (hub from 0.4 to 0.52 m at
-    // the outlet): at 50 m/s the stream tubes along the shroud stagnate in the
-    // rotor and the outlet chokes. Choked, not FlowReversal: more mass flow,
+    // the outlet): at 58 m/s the stream tubes along the shroud stagnate in the
+    // rotor and the outlet chokes (sonic points and floor points from 50 to
+    // 66 m/s). Choked, not FlowReversal: more mass flow,
     // FlowReversal's remedy, would choke it more (Turbo Blade Forge's
     // ko_impeller_1 from 115 m/s, its impeller choked, 30 % of its mass flow
     // missing, said FlowReversal). The floor points are still counted and placed.
-    auto pb = tbf_demo(50.);
+    auto pb = tbf_demo(58.);
     pb.hub = Curve2d{{{0., 0.3}, {0.7, 0.32}, {1.4, 0.36}, {2., 0.52}}, {0., 0., 0., 0., 1., 1., 1., 1.}, 3};
     const auto res = yams::api::solve(pb);
     CHECK(res.status == yams::api::Status::Choked);
@@ -1458,9 +1475,10 @@ TEST_CASE("meridionalapi.choked_before_flow_reversal")
     CAPTURE(res.warnings.back());
     CHECK(res.warnings.back().find("in blade row Rotor 1") != std::string::npos);
 
-    // the same channel at 40 m/s carries its mass flow: FlowReversal, the stream
-    // tubes along the hub stagnating downstream of the rotor too
-    pb.inlet.vm_mean = 40.;
+    // the same channel at 35 m/s carries its mass flow: FlowReversal, the stream
+    // tubes along the hub stagnating downstream of the rotor too (from 30 to
+    // 40 m/s at least)
+    pb.inlet.vm_mean = 35.;
     const auto slow = yams::api::solve(pb);
     CHECK(slow.status == yams::api::Status::FlowReversal);
     REQUIRE(!slow.warnings.empty());

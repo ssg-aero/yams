@@ -789,9 +789,19 @@ Le bilan de Vm²/2 du moyeu au shroud, à 100 m/s, terme par terme le long des s
   - Il les donne par suites de stations dans un même endroit : dans une rangée, ou
     entre deux stations dures.
   - Pour chaque suite, il donne les lignes de courant, les (z, r) des premier et
-    dernier points, et l'écart d'enthalpie totale en travers de sa première station
-    face à son Vm²/2 moyen.
-  - Un écart au-dessus de Vm²/2 désigne la cause ci-dessus.
+    dernier points, et le Vm²/2 moyen en travers de sa première station.
+  - Hors des rangées, il donne aussi l'écart de l'enthalpie totale effective
+    H − ∫ (Vu/r) d(rVu), intégrée du moyeu au shroud. Sans courbure ni pertes,
+    d(Vm²/2) = dH − (Vu/r) d(rVu) en travers de la station : comparer dH seul à
+    Vm²/2 ne vaut que sans swirl.
+    - En aval d'une roue sans diffuseur, le terme de swirl compense presque tout
+      l'écart. Sur le canal de démo de tbf à 50 m/s, station 31, l'écart de H vaut
+      49 kJ/kg, mais l'écart effectif 5,9 kJ/kg, face à un Vm²/2 de 3,0 kJ/kg.
+    - Sur ko_impeller_1 à 100 m/s, le diagnostic tient : 1816 J/kg face à 1528 au
+      coude, 1984 face à 868 en sortie.
+  - Un écart effectif au-dessus de Vm²/2 désigne la cause ci-dessus.
+  - Dans une rangée, l'avertissement ne donne que Vm²/2 : la force d'aube entre dans
+    le bilan.
 - Point ouvert : un modèle de mélange en envergure (Adkins et Smith, Gallimore)
   réduirait l'écart d'enthalpie en aval des roues. C'est lui, plutôt qu'un réglage du
   solveur, qui rendrait un tel retour calculable.

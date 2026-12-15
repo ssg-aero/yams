@@ -33,6 +33,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -379,13 +380,14 @@ namespace yams::api
         /// 115 m/s). A mass flow error alone comes after FlowReversal: at a loose
         /// tol_rel_pos it can be the stations' mass flows not settled yet.
         Choked,
-        /// stream lines positions within tol_rel_pos, the stations carrying the
-        /// mass flow, but the radial equilibrium gives no positive Vm at some points
+        /// stream lines positions within tol_rel_pos, no point at the sonic limit,
+        /// but the radial equilibrium gives no positive Vm at some points
         /// (Result::floor_points, where: Result::warnings): stream tubes stagnate
         /// or would flow back (blades far off their inlet flow, too much work for
-        /// the mass flow, or a stream tube of less total enthalpy than the others,
-        /// a row's work spread from hub to shroud carried without mixing, in a duct
-        /// whose meridional kinetic energy falls below that spread:
+        /// the mass flow, or a stream tube of less effective total enthalpy than
+        /// the others, H - int (Vu / r) d(r Vu): a row's work spread from hub to
+        /// shroud carried without mixing, in a duct whose meridional kinetic energy
+        /// falls below that spread:
         /// doc/design/radial-channel.md, 7), the solution is not a valid flow
         FlowReversal,
     };
@@ -447,7 +449,8 @@ namespace yams::api
         /// The largest relative difference between a station's mass flow and the
         /// inlet's (solver_case.inlet.Mf): above 1e-3 (ten times the solver's
         /// tolerance), a run that converged is Status::Choked, the stations do not
-        /// carry the mass flow (one given beyond what the channel passes)
+        /// carry the mass flow (one given beyond what the channel passes), and no
+        /// point at the floor (else FlowReversal)
         double mass_flow_error{};
         std::vector<double> residual_max;   ///< per iteration, relative to the span
         std::vector<double> residual_mean;
@@ -467,8 +470,9 @@ namespace yams::api
         /// - points at the Vm floor (Result::floor_points), whatever the status:
         ///   where they are, by runs of stations in one place of the channel (in
         ///   a blade row, or between two of its hard stations), with their
-        ///   stream lines, their (z, r), and the total enthalpy's spread across
-        ///   the first station of the run against its mean Vm^2 / 2.
+        ///   stream lines, their (z, r), and across the first station of the run
+        ///   its mean Vm^2 / 2 and, outside the blade rows, the spread of the
+        ///   effective total enthalpy H - int (Vu / r) d(r Vu) (floor_warning).
         std::vector<std::string> warnings;
     };
 
@@ -1758,81 +1762,99 @@ namespace yams::api
     /// floor points in one place of the channel, a blade row (its edges included)
     /// or the duct between two of its hard stations, at most four, each with its
     /// stream lines, the (z, r) of its first and last floor points, and across its
-    /// first station the total enthalpy's spread and the mass averaged Vm^2 / 2: a
-    /// spread over it, a stream tube's lack of total enthalpy, makes its Vm^2 < 0
-    /// without the spanwise mixing the solver has not (doc/design/radial-channel.md, 7).
+    /// first station the mass averaged Vm^2 / 2 and, in a duct, the spread of the
+    /// effective total enthalpy H - int (Vu / r) d(r Vu) from the hub: in a duct
+    /// without curvature nor losses, d(Vm^2 / 2) = dH - (Vu / r) d(r Vu) across the
+    /// station, so a spread over the mean Vm^2 / 2 is a stream tube's lack of
+    /// energy that makes its Vm^2 < 0 without the spanwise mixing the solver has not
+    /// (doc/design/radial-channel.md, 7). Not in a blade row, where the blade force
+    /// enters the balance.
     inline std::string floor_warning(const GridInfo<double> &gi, const std::vector<RowStations> &rows, const Problem &pb)
     {
         const auto &g = *gi.g;
         const size_t ni = g.nRows(), nj = g.nCols();
-        const auto &floor = gi.vm_floor;
-        auto floored = [&](size_t i, size_t j) { return floor.size() == g.size() && floor[i * nj + j] != 0; };
-        // the place of station i: its blade row, else the hard stations around it
-        auto place = [&](size_t i) -> std::string
+        const std::span<const unsigned char> floor(gi.vm_floor);
+        const size_t n_rows = std::min(rows.size(), pb.rows.size());
+        // the place of station i: 2 r + 1 in blade row r (its edges included), 2 r
+        // in the duct before it, 2 n_rows after the last
+        auto place = [&](size_t i)
         {
-            std::string before = "the inlet station", after = "the outlet station";
-            for (size_t r = 0; r < rows.size() && r < pb.rows.size(); r++)
-            {
-                if (i >= rows[r].i_le && i <= rows[r].i_te)
-                    return "in blade row " + pb.rows[r].name;
-                if (i > rows[r].i_te)
-                    before = "the trailing edge of blade row " + pb.rows[r].name;
-                else if (after == "the outlet station")
-                    after = "the leading edge of blade row " + pb.rows[r].name;
-            }
-            return "between " + before + " and " + after;
+            for (size_t r = 0; r < n_rows; r++)
+                if (i < rows[r].i_le)
+                    return 2 * r;
+                else if (i <= rows[r].i_te)
+                    return 2 * r + 1;
+            return 2 * n_rows;
+        };
+        auto place_name = [&](size_t k)
+        {
+            if (k % 2)
+                return "in blade row " + pb.rows[k / 2].name;
+            const size_t r = k / 2;
+            return "between " + (r == 0 ? std::string("the inlet station") : "the trailing edge of blade row " + pb.rows[r - 1].name) +
+                   " and " + (r == n_rows ? std::string("the outlet station") : "the leading edge of blade row " + pb.rows[r].name);
         };
         auto line = [nj](size_t j)
         { return j == 0 ? std::string("0 (hub)") : j + 1 == nj ? std::format("{} (shroud)", j) : std::to_string(j); };
-        size_t n = 0;
+        auto any = [&](size_t i) { return std::ranges::contains(floor.subspan(i * nj, nj), 1); };
+        size_t n = 0, n_runs = 0;
         std::vector<std::string> runs;
-        size_t n_runs = 0;
-        auto any = [&](size_t i)
-        { return std::any_of(floor.begin() + i * nj, floor.begin() + (i + 1) * nj, [](auto f) { return f != 0; }); };
         for (size_t i = 0; i < ni;)
         {
-            if (!any(i)) { i++; continue; }
-            const std::string where = place(i);
+            if (!any(i))
+            {
+                i++;
+                continue;
+            }
+            const size_t where = place(i);
             size_t i1 = i, j0 = nj, j1 = 0, count = 0;
             const MeridionalGridPoint<double> *first = nullptr, *last = nullptr;
             for (; i1 < ni && any(i1) && place(i1) == where; i1++)
                 for (size_t j = 0; j < nj; j++)
-                    if (floored(i1, j))
+                    if (floor[i1 * nj + j] == 1)
                     {
                         j0 = std::min(j0, j), j1 = std::max(j1, j), count++;
-                        if (!first) first = &g(i1, j);
+                        if (!first)
+                            first = &g(i1, j);
                         last = &g(i1, j);
                     }
             n += count;
             n_runs++;
             if (runs.size() < 4)
             {
-                // across the run's first station: the total enthalpy's spread, the
-                // mass averaged Vm^2 / 2 (q, the mass flow from the hub)
-                double h_min = g(i, 0).H, h_max = h_min, k = 0., m = 0.;
-                for (size_t j = 0; j < nj; j++)
+                // across the run's first station, by the trapezoidal rule: the mass
+                // averaged Vm^2 / 2 (q, the mass flow from the hub), and the effective
+                // total enthalpy H - int (Vu / r) d(r Vu) from the hub
+                double k = 0., m = 0., swirl = 0.;
+                std::vector<double> e{g(i, 0).H};
+                auto vu_r = [](const auto &p) { return p.y > 0. ? p.Vu / p.y : 0.; };
+                for (size_t j = 1; j < nj; j++)
                 {
-                    h_min = std::min(h_min, g(i, j).H), h_max = std::max(h_max, g(i, j).H);
-                    if (j > 0)
-                    {
-                        const double dq = g(i, j).q - g(i, j - 1).q;
-                        k += dq * 0.25 * (g(i, j).Vm * g(i, j).Vm + g(i, j - 1).Vm * g(i, j - 1).Vm);
-                        m += dq;
-                    }
+                    const auto &a = g(i, j - 1), &b = g(i, j);
+                    const double dq = b.q - a.q;
+                    k += dq * 0.25 * (a.Vm * a.Vm + b.Vm * b.Vm);
+                    m += dq;
+                    swirl += 0.5 * (vu_r(a) + vu_r(b)) * (b.y * b.Vu - a.y * a.Vu);
+                    e.push_back(b.H - swirl);
                 }
+                const auto [e_min, e_max] = std::ranges::minmax(e);
+                const std::string energy =
+                    where % 2 ? std::format("mean Vm^2 / 2 {:.0f} J/kg", m > 0. ? k / m : 0.)
+                              : std::format("effective total enthalpy spread, H - int (Vu / r) d(r Vu), {:.0f} J/kg, "
+                                            "mean Vm^2 / 2 {:.0f} J/kg",
+                                            e_max - e_min, m > 0. ? k / m : 0.);
                 runs.push_back(std::format(
-                    "{} at station{} {}, {}, stream line{} {}, (z, r) = ({:.4g}, {:.4g}){} (across station {}: total "
-                    "enthalpy spread {:.0f} J/kg, mean Vm^2 / 2 {:.0f} J/kg)",
-                    count, i1 - i > 1 ? "s" : "", i1 - i > 1 ? std::format("{} to {}", i, i1 - 1) : std::to_string(i), where,
-                    j1 > j0 ? "s" : "", j1 > j0 ? line(j0) + " to " + line(j1) : line(j0), first->x, first->y,
-                    last != first ? std::format(" to ({:.4g}, {:.4g})", last->x, last->y) : std::string{}, i, h_max - h_min,
-                    m > 0. ? k / m : 0.));
+                    "{} at station{} {}, {}, stream line{} {}, (z, r) = ({:.4g}, {:.4g}){} (across station {}: {})", count,
+                    i1 - i > 1 ? "s" : "", i1 - i > 1 ? std::format("{} to {}", i, i1 - 1) : std::to_string(i),
+                    place_name(where), j1 > j0 ? "s" : "", j1 > j0 ? line(j0) + " to " + line(j1) : line(j0), first->x,
+                    first->y, last != first ? std::format(" to ({:.4g}, {:.4g})", last->x, last->y) : std::string{}, i,
+                    energy));
             }
             i = i1;
         }
         std::string s = std::format("{} points where the radial equilibrium gives no positive Vm, held at its floor: ", n);
-        for (size_t r = 0; r < runs.size(); r++)
-            s += (r ? "; " : "") + runs[r];
+        for (const auto &run : runs)
+            s += (&run == &runs.front() ? "" : "; ") + run;
         if (n_runs > runs.size())
             s += std::format("; and {} more run{} of stations", n_runs - runs.size(), n_runs - runs.size() > 1 ? "s" : "");
         return s;
