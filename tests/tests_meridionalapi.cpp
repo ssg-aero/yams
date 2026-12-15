@@ -1417,11 +1417,56 @@ TEST_CASE("meridionalapi.flow_reversal")
     const size_t nj = res.solver_case.gi->g->nCols();
     REQUIRE(floor.size() == res.solver_case.gi->g->size());
     CHECK(std::count(floor.begin(), floor.begin() + res.rows[0].i_le * nj, 1) == 0);
+    // a warning says where: in the rotor, along the shroud
+    REQUIRE(!res.warnings.empty());
+    const std::string where = res.warnings.back();
+    CAPTURE(where);
+    CHECK(where.starts_with(std::to_string(res.floor_points) + " points where the radial equilibrium gives no positive Vm"));
+    CHECK(where.find("in blade row Rotor 1, stream line 10 (shroud)") != std::string::npos);
+    CHECK(where.find("total enthalpy spread") != std::string::npos);
+
+    // Less still: along the hub too, towards the trailing edge, a run of its own
+    res = yams::api::solve(tbf_demo(40.));
+    CHECK(res.status == yams::api::Status::FlowReversal);
+    REQUIRE(!res.warnings.empty());
+    CAPTURE(res.warnings.back());
+    CHECK(res.warnings.back().find("in blade row Rotor 1, stream line 10 (shroud)") != std::string::npos);
+    CHECK(res.warnings.back().find("in blade row Rotor 1, stream line 0 (hub)") != std::string::npos);
 
     // NASA Rotor 37 at its design mass flow: no floor
     res = yams::api::solve(yams::tests::rotor37(150.));
     CHECK(res.status == yams::api::Status::Converged);
     CHECK(res.floor_points == 0);
+}
+
+TEST_CASE("meridionalapi.choked_before_flow_reversal")
+{
+    // The channel contracted downstream of the rotor (hub from 0.4 to 0.52 m at
+    // the outlet): at 50 m/s the stream tubes along the shroud stagnate in the
+    // rotor and the outlet chokes. Choked, not FlowReversal: more mass flow,
+    // FlowReversal's remedy, would choke it more (Turbo Blade Forge's
+    // ko_impeller_1 from 115 m/s, its impeller choked, 30 % of its mass flow
+    // missing, said FlowReversal). The floor points are still counted and placed.
+    auto pb = tbf_demo(50.);
+    pb.hub = Curve2d{{{0., 0.3}, {0.7, 0.32}, {1.4, 0.36}, {2., 0.52}}, {0., 0., 0., 0., 1., 1., 1., 1.}, 3};
+    const auto res = yams::api::solve(pb);
+    CHECK(res.status == yams::api::Status::Choked);
+    CHECK(res.sonic_points > 0);
+    CHECK(res.mass_flow_error > 1e-2);
+    CHECK(res.floor_points > 0);
+    REQUIRE(!res.warnings.empty());
+    CAPTURE(res.warnings.back());
+    CHECK(res.warnings.back().find("in blade row Rotor 1") != std::string::npos);
+
+    // the same channel at 40 m/s carries its mass flow: FlowReversal, the stream
+    // tubes along the hub stagnating downstream of the rotor too
+    pb.inlet.vm_mean = 40.;
+    const auto slow = yams::api::solve(pb);
+    CHECK(slow.status == yams::api::Status::FlowReversal);
+    REQUIRE(!slow.warnings.empty());
+    CAPTURE(slow.warnings.back());
+    CHECK(slow.warnings.back().find("between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub)") !=
+          std::string::npos);
 }
 
 TEST_CASE("meridionalapi.mass_flow")
