@@ -416,6 +416,30 @@ double effective_blade_count(const BladeRow &row);
   L_SB / L_FB). `splitter_length` vaut 1 par défaut (le splitter compte comme une
   aube, le comportement d'avant) ; hors de ]0, 1], `make_case` refuse.
 
+- **Répartition du glissement le long de la rangée (`Slip::distribution`,
+  2026-12-15) :** l'écart d'angle dû au glissement était ajouté linéairement du BA
+  au BF (`Linear`, resté le défaut). `StanitzPrian` suit Stanitz et Prian (NACA TN
+  2421, 1951, éq. 11 à 13) : l'écoulement suit l'aube jusqu'au rayon r_x,
+  ln(r_x / r₂) = −0,71 Δθ sin α (Δθ la largeur angulaire du canal entre aubes, α la
+  pente de la surface de courant), puis s'en écarte selon une parabole jusqu'à la
+  valeur du facteur de glissement au BF. Dans yams (`slip_weight`) :
+  - le point x est celui où ∫ dm / r jusqu'au BF vaut 0,71 Δθ : c'est leur éq. 13
+    sur une surface de pente constante, et cela reste défini sur un cylindre (les
+    derniers 0,71 pas de la longueur de la rangée) — extension de yams, eux ne
+    traitent que le radial et le mixte ;
+  - Δθ = 2π / (aubes + splitters), les splitters comptés entiers (ils sont là où
+    le glissement s'installe) ;
+  - la parabole porte sur l'écart d'angle (β − κ) en fonction de la longueur
+    méridienne, sans pente en x ; eux la posent sur sin β en fonction du rayon, avec
+    la pente de l'aube en x : identique si sin κ est lui-même parabolique sur ce
+    tronçon ;
+  - 12 aubes, radial : les derniers 31 % du rayon ; 24 aubes : 17 %.
+  - Effet : même sortie (σ, travail), mais la roue est aussi chargée que sans
+    glissement jusqu'à x. Sur le gabarit centrifuge au point nominal en
+    compressible, les points au plancher de Vm au moyeu dans le coude, présents
+    sans glissement et absents avec `Linear`, reviennent avec `StanitzPrian`
+    (`FlowReversal`) : `Linear` déchargeait toute la roue. D'où le défaut laissé à
+    `Linear`, à trancher.
 - **Rangée dessinée (`BladeRow::design`, 2026-12-15) :** à la place de l'angle
   métal, le coefficient de travail ψ(l) (Vu₂ = Vu₁ + ψ U₂, r·Vu linéaire le long de
   la ligne de courant) ou l'angle relatif de sortie β₂(l). `solve` trouve

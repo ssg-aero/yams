@@ -88,13 +88,14 @@ namespace yams
      * the relative flow angle of the design run.
      *
      * The solver's DIRECT mode adds to the metal angle k the row's deviation
-     * (BladeInfo::dev, given) and its slip (BladeInfo::slip), both growing linearly
-     * with w, the share of the row from its leading edge along the stream line:
-     *   bet = k + w s dev + w (bet2s - k2),  tan(bet2s) = tan(k2) - (1 - sigma) U2 / Vm2
+     * (BladeInfo::dev, given), growing linearly with w, the share of the row from its
+     * leading edge along the stream line, and its slip (BladeInfo::slip), by its
+     * share ws along the row (slip_weight):
+     *   bet = k + w s dev + ws (bet2s - k2),  tan(bet2s) = tan(k2) - (1 - sigma) U2 / Vm2
      * (s: deviation_sign, k2 and Vm2 at the trailing edge). Solved here for k from the
      * flow angles bet of the design run:
      *   bet2s = bet2 - s dev,  tan(k2) = tan(bet2s) + (1 - sigma) U2 / Vm2,
-     *   k = bet - w s dev - w (bet2s - k2).
+     *   k = bet - w s dev - ws (bet2s - k2).
      * Without deviation nor slip, k = bet.
      *
      * The metal angle is on the grid (GridPoint::k) and BladeInfo::k is its surface
@@ -154,7 +155,8 @@ namespace yams
                     {
                         auto &gp = g(i, j);
                         const T w = (gp.m - le.m) / (te.m - le.m);
-                        gp.k = gp.bet - w * s * dev(i) - w * (bet2s - k2);
+                        const T w_slip = slip_weight(g, i, i1, i2, int(j), bld_info.slip_pitch);
+                        gp.k = gp.bet - w * s * dev(i) - w_slip * (bet2s - k2);
                     }
                 }
                 // (held at the bounds: apply_blade_info's u and v can round out of them)

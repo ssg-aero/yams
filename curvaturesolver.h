@@ -358,6 +358,54 @@ namespace yams
         return k2 < 0 ? -1 : 1;
     }
 
+    /// Stanitz and Prian's constant (NACA TN 2421, 1951, eq. 13): the flow is taken as
+    /// perfectly guided by the blades up to the radius r_x, ln(r_x / r_2) = -0.71
+    /// dtheta sin(alpha), dtheta the angular width of the passage between blades and
+    /// alpha the stream surface's angle from the axis, averaged from r_x to the tip.
+    template <typename T>
+    inline constexpr T stanitz_prian_constant = T(0.71);
+
+    /// The share of a row's slip angle (BladeInfo::slip) at station i of stream line
+    /// j, in a row of stations i1 to i2 whose passage is `pitch` wide at the trailing
+    /// edge (rad, BladeInfo::slip_pitch).
+    ///
+    /// pitch > 0, after Stanitz and Prian (NACA TN 2421, 1951): none where the flow
+    /// is guided by the blades, up to the point x of the stream line where the
+    /// integral of dm / r to the trailing edge is 0.71 pitch (their eq. 13, ln(r_x /
+    /// r_2) = -0.71 pitch sin(alpha), for a stream surface of constant slope alpha;
+    /// on a cylinder, the last 0.71 pitch of the row's length); then a parabola of
+    /// the meridional length from x to the trailing edge, without slope at x (their
+    /// eq. 12, a parabola of the radius for sin(beta), which is one of the length on
+    /// a surface of constant slope). From the leading edge when x would be upstream
+    /// of it (few blades, a short row).
+    ///
+    /// pitch <= 0: linear from the leading edge, as the deviation.
+    template <typename T>
+    T slip_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    {
+        const T m_le = g(i1, j).m, m_te = g(i2, j).m, m = g(i, j).m;
+        if (!(pitch > 0))
+            return (m - m_le) / (m_te - m_le);
+        const T target = stanitz_prian_constant<T> * pitch;
+        T m_x = m_le, sum{};
+        for (int n = i2; n > i1; n--)
+        {
+            const T ra = g(n - 1, j).y, rb = g(n, j).y, dm = g(n, j).m - g(n - 1, j).m;
+            // (a stream line on the axis: guided nowhere short of the leading edge)
+            if (!(ra > 0 && rb > 0))
+                break;
+            const T d = dm * (1 / ra + 1 / rb) / 2;
+            if (sum + d >= target)
+            {
+                m_x = g(n, j).m - (target - sum) / d * dm;
+                break;
+            }
+            sum += d;
+        }
+        const T t = (m - m_x) / (m_te - m_x);
+        return t > 0 ? t * t : T{};
+    }
+
     template <typename T>
     auto eq_massflow_blade_direct(T vmi, SolverCase<T> &solver_case, int i, int i1, int i2, bool integrate) -> void
     {
@@ -398,7 +446,8 @@ namespace yams
                 // for the whole iteration (SolverCase::slip_vm): read live, it moved
                 // with the trailing edge's own mass flow balance, and the slip's
                 // angle at that station chased the Vm it was solving for. Its
-                // deviation from k2 taken through the row as the deviation above (the
+                // deviation from k2 taken through the row by slip_weight: near the
+                // trailing edge (Stanitz and Prian) or as the deviation above (the
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
                 // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
@@ -411,7 +460,7 @@ namespace yams
                     {
                         const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
                         const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
-                        g(i, j).bet += w * (bet2 - te.k);
+                        g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch) * (bet2 - te.k);
                     }
                 }
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;

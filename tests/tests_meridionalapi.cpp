@@ -2156,6 +2156,117 @@ TEST_CASE("meridionalapi.c_of_z_flat_wall")
     CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
 }
 
+TEST_CASE("meridionalapi.slip_distribution")
+{
+    using yams::api::SlipDistribution;
+    // Stanitz and Prian's eq. 13 on a radial stream surface (sin(alpha) = 1): the
+    // flow is guided up to r_x = r_2 exp(-0.71 dtheta), then the slip sets in as a
+    // parabola of the radius. A grid of radial stream lines, r from 1 to 2.
+    {
+        const size_t ni = 41, nj = 3;
+        yams::MeridionalGrid<double> g(ni, nj);
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                g(i, j).x = 0.1 * j;
+                g(i, j).y = 1. + double(i) / (ni - 1);
+                g(i, j).m = g(i, j).y - 1.;
+            }
+        const double pitch = 2. * std::numbers::pi / 12.;
+        const double r_x = 2. * std::exp(-0.71 * pitch);
+        CHECK(r_x == doctest::Approx(1.379).epsilon(1e-3));
+        for (size_t i = 0; i < ni; i++)
+        {
+            const double r = g(i, 1).y;
+            const double w = yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch);
+            const double t = (r - r_x) / (2. - r_x);
+            // (the integral of dm / r by trapezes over the stations: r_x within 1e-4)
+            CHECK(w == doctest::Approx(t > 0. ? t * t : 0.).epsilon(1e-3));
+            // without pitch: linear from the leading edge
+            CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, 0.) == doctest::Approx(r - 1.));
+        }
+        // few blades: from the leading edge (r_x would be 0.48)
+        CHECK(yams::slip_weight(g, 20, 0, int(ni - 1), 1, 2.) == doctest::Approx(0.25));
+        // on a cylinder: the last 0.71 pitch of the row's length (0.71 * 0.2 here)
+        for (size_t i = 0; i < ni; i++)
+            g(i, 1).y = 1.;
+        CHECK(yams::slip_weight(g, 32, 0, int(ni - 1), 1, 0.2) == 0.);
+        CHECK(yams::slip_weight(g, int(ni - 1), 0, int(ni - 1), 1, 0.2) == 1.);
+        CHECK(yams::slip_weight(g, 38, 0, int(ni - 1), 1, 0.2) == doctest::Approx(std::pow((0.95 - (1. - 0.142)) / 0.142, 2)));
+    }
+
+    // The centrifugal impeller, incompressible, Wiesner's slip: the same exit with
+    // both distributions; with Stanitz and Prian's the flow follows the blade over
+    // the first part of the row, where it does more work than with the linear one.
+    auto solve = [](SlipDistribution d)
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].slip = yams::api::Slip{.distribution = d};
+        auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        return res;
+    };
+    const auto lin = solve(SlipDistribution::Linear), sp = solve(SlipDistribution::StanitzPrian);
+    CHECK(lin.solver_case.bld_info_lst[0].slip_pitch == 0.);
+    CHECK(sp.solver_case.bld_info_lst[0].slip_pitch == doctest::Approx(2. * std::numbers::pi / 12.));
+    const auto &g = *sp.solver_case.gi->g, &gl = *lin.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = sp.rows[0];
+    const double pitch = 2. * std::numbers::pi / 12.;
+    size_t guided = 0;
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        // the exit: the slip factor's (Vu2 = sigma U2 + Vm2 tan(k2)), the same work
+        CHECK(g(i_te, j).bet - g(i_te, j).k == doctest::Approx(gl(i_te, j).bet - gl(i_te, j).k).epsilon(2e-2));
+        CHECK(g(i_te, j).H - g(i_le - 1, j).H == doctest::Approx(gl(i_te, j).H - gl(i_le - 1, j).H).epsilon(1e-2));
+        double sum = 0.;
+        for (size_t i = i_te; i > i_le; i--)
+        {
+            // the integral of dm / r from station i - 1 to the trailing edge
+            sum += (g(i, j).m - g(i - 1, j).m) * 0.5 * (1. / g(i, j).y + 1. / g(i - 1, j).y);
+            if (sum > 0.71 * pitch && i - 1 > i_le)
+            {
+                // guided: the blade's angle, and more work done than with the
+                // slip taken from the leading edge
+                CHECK(g(i - 1, j).bet == doctest::Approx(g(i - 1, j).k).epsilon(1e-4));
+                CHECK(std::abs(gl(i - 1, j).bet) > std::abs(gl(i - 1, j).k));
+                guided++;
+            }
+            // (backswept, the slip takes the flow further back: bet < k < 0; equal,
+            // within the convergence, at a station just where the slip sets in)
+            else if (i - 1 > i_le)
+                CHECK(g(i - 1, j).bet < g(i - 1, j).k + 1e-6);
+        }
+    }
+    // most of the row is guided: 236 of its 352 points
+    CHECK(guided > nj * (i_te - i_le) / 2);
+
+    // the designed row: the metal angle undoes Stanitz and Prian's slip too
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].metal_angle = nullptr;
+        pb.rows[0].design = yams::api::Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        pb.rows[0].slip = yams::api::Slip{.distribution = SlipDistribution::StanitzPrian};
+        const auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        auto direct = pb;
+        direct.rows[0].design.reset();
+        direct.rows[0].metal_angle = res.metal_angles[0];
+        const auto res_d = yams::api::solve(direct);
+        REQUIRE(res_d.status == yams::api::Status::Converged);
+        const auto &gd = *res_d.solver_case.gi->g, &gr = *res.solver_case.gi->g;
+        for (size_t j = 0; j < nj; j++)
+            CHECK(gd(i_te, j).H - gd(i_le - 1, j).H == doctest::Approx(gr(i_te, j).H - gr(i_le - 1, j).H).epsilon(2e-3));
+    }
+}
+
 TEST_CASE("meridionalapi.splitter_length")
 {
     // A splitter counts in the slip's blade count for its length's share of a full

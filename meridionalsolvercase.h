@@ -117,6 +117,11 @@ namespace yams
         /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
         /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
         std::function<T(T)> slip;
+        /// The angular width of the passage between blades at the trailing edge, rad
+        /// (2 pi over the blades there, splitters included): where the slip sets in
+        /// along the row (slip_weight, after Stanitz and Prian). 0: the slip's angle
+        /// grows linearly from the leading edge.
+        T slip_pitch{};
     };
 
     enum class MeridionalBC

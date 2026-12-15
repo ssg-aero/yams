@@ -51,6 +51,21 @@ namespace yams::api
     /// The slip at a row's trailing edge (an impeller's flow leaving under its metal
     /// angle): Vu2 = sigma U2 + Vm2 tan(kappa2), with U2 = omega r2 and kappa2 the
     /// metal angle at the trailing edge (BladeInfo::slip has the solver's side).
+    /// How a row's slip sets in along it (Slip::distribution): the exit is the same,
+    /// the loading inside the row is not.
+    enum class SlipDistribution
+    {
+        /// The flow follows the blades up to where the integral of dm / r to the
+        /// trailing edge is 0.71 times the angular width of the passage there (2 pi
+        /// over the blades and the splitters), then leaves them along a parabola of
+        /// the meridional length (slip_weight; Stanitz and Prian, NACA TN 2421, 1951,
+        /// eq. 12 and 13: ln(r_x / r_2) = -0.71 dtheta sin(alpha)). On a radial
+        /// impeller of 12 blades, the last 31 % of the radius; of 24, the last 17 %.
+        StanitzPrian,
+        /// The slip's angle grows linearly from the leading edge
+        Linear,
+    };
+
     struct Slip
     {
         /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
@@ -64,6 +79,12 @@ namespace yams::api
         /// do no work. False: Wiesner on every row with r1 < r2 (warned over 0.9),
         /// make_case refusing the others.
         bool centrifugal_only{false};
+        /// Linear by default, as before the choice: with StanitzPrian the row is as
+        /// loaded as without slip up to where the slip sets in (Turbo Blade Forge's
+        /// centrifugal template at its design point, compressible, has points at the
+        /// Vm floor at the hub in the bend without slip and with StanitzPrian, none
+        /// with Linear).
+        SlipDistribution distribution{SlipDistribution::Linear};
     };
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
@@ -1663,6 +1684,8 @@ namespace yams::api
             }
             if (row.slip)
             {
+                if (row.slip->distribution == SlipDistribution::StanitzPrian)
+                    b.slip_pitch = 2. * std::numbers::pi / double(row.blade_count + row.splitter_count);
                 if (row.slip->factor)
                 {
                     if (!std::ranges::all_of(std::views::iota(0, 21), [&f = row.slip->factor](int d)
