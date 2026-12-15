@@ -117,6 +117,11 @@ namespace yams
         {
             if( bld_info.mode != MeridionalBladeMode::DIRECT)
             {
+                // a slip that depends on the flow also depends on the angle sought
+                // here: its caller finds both and gives `slip` for the design's flow
+                // (yams::api::design_to_direct)
+                if (bld_info.slip_flow && !bld_info.slip)
+                    throw std::invalid_argument("yams: switch_to_direct needs BladeInfo::slip, the slip factor of the design's flow, for a row with BladeInfo::slip_flow");
                 bld_info.mode = MeridionalBladeMode::DIRECT;
                 auto i1 = bld_info.i1;
                 auto i2 = bld_info.i2;
@@ -130,9 +135,6 @@ namespace yams
                     {
                         const T bet2s = te.bet - s * dev(i2);
                         T k2 = bet2s;
-                        // (a slip that depends on the flow, BladeInfo::slip_flow, also
-                        // depends on the angle sought: its caller gives `slip` for
-                        // the design's flow, as yams::api::design_to_direct)
                         if (bld_info.slip && te.Vm > 0.)
                         {
                             const T sigma = bld_info.slip(te.l / g(i2, nj - 1).l);

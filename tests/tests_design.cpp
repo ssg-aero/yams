@@ -245,18 +245,15 @@ TEST_CASE("design.api_qiu_slip")
             const double sigma = bld.slip(l);
             CHECK(sigma == doctest::Approx(qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm)).epsilon(1e-9));
             CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
-            // The slope of the metal angle at the trailing edge is the slip
-            // distribution's: with the slip set in over the last pitch
-            // (CaseyRobinson) the blade turns forward there and Qiu's turning term
-            // takes sigma down to 0.57 to 0.66; taken off from the leading edge
-            // (Linear), 0.87 to 0.95.
-            if (distribution == SlipDistribution::CaseyRobinson)
-                CHECK(sigma < 0.7);
-            else
-                CHECK(sigma > 0.85);
-            CHECK(sigma > 0.5);
-            CHECK(sigma < 0.97);
+            // (sigma itself follows the distribution, 0.57 to 0.66 with
+            // CaseyRobinson and 0.87 to 0.95 with Linear: an artefact of the
+            // inversion, warned below, that this does not hold as a reference)
+            CHECK(sigma > 0.);
+            CHECK(sigma < 1.);
         }
+        // warned: the slip factor is not to be relied on; the fixed point settled
+        REQUIRE(res.warnings.size() == 1);
+        CHECK(res.warnings[0].find("Qiu's slip on a designed row") != std::string::npos);
         REQUIRE(res.metal_angles.size() == 1);
         auto direct = pb;
         direct.rows[0].design.reset();
@@ -296,6 +293,86 @@ TEST_CASE("design.api_beta_out")
     }
 }
 
+// The designed row's angle given back as a metal angle: the same flow all through
+// the row, not only the same work at its trailing edge.
+TEST_CASE("design.round_trip_in_row")
+{
+    using namespace yams::api;
+    const auto deg = std::numbers::pi / 180.;
+    auto psi = [](double l) { return 0.7 - 0.05 * l; };
+    struct Variant
+    {
+        std::string name;
+        Problem pb;
+        bool psi{true};
+    };
+    std::vector<Variant> variants;
+    variants.push_back({"psi, Wiesner, slip near the trailing edge", designed_impeller({.work_coefficient = psi}, Slip{})});
+    variants.push_back({"psi, Wiesner, Stanitz and Prian", designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::StanitzPrian})});
+    variants.push_back({"psi, Wiesner, linear slip", designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::Linear})});
+    variants.push_back({"beta out", designed_impeller({.beta_out = [deg](double) { return -45. * deg; }}, Slip{}), false});
+    {
+        auto pb = designed_impeller({.work_coefficient = psi}, Slip{});
+        pb.options.incidence_blending = true;
+        variants.push_back({"psi, incidence blending", pb});
+    }
+    {
+        auto pb = designed_impeller({.work_coefficient = psi}, Slip{});
+        pb.rows[0].rpm = -80000.;
+        variants.push_back({"psi, the other rotation", pb});
+    }
+    for (const auto &v : variants)
+    {
+        CAPTURE(v.name);
+        const auto res = solve(v.pb);
+        REQUIRE(res.status == Status::Converged);
+        REQUIRE(res.metal_angles.size() == 1);
+        REQUIRE(res.metal_angles[0]);
+        const auto &g = *res.solver_case.gi->g;
+        const auto [i_le, i_te] = res.rows[0];
+        auto direct = v.pb;
+        direct.rows[0].design.reset();
+        direct.rows[0].metal_angle = res.metal_angles[0];
+        const auto res_d = solve(direct);
+        REQUIRE(res_d.status == Status::Converged);
+        const auto &gd = *res_d.solver_case.gi->g;
+        double d_bet = 0., d_vu = 0., d_vm = 0., d_work = 0.;
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            const double u2 = std::abs(g(i_te, j).y * g(i_te, j).omg);
+            d_work = std::max(d_work, std::abs((gd(i_te, j).H - gd(i_le - 1, j).H) / (g(i_te, j).H - g(i_le - 1, j).H) - 1.));
+            for (size_t i = i_le; i <= i_te; i++)
+            {
+                d_bet = std::max(d_bet, std::abs(gd(i, j).bet - g(i, j).bet));
+                d_vu = std::max(d_vu, std::abs(gd(i, j).Vu - g(i, j).Vu) / u2);
+                d_vm = std::max(d_vm, std::abs(gd(i, j).Vm - g(i, j).Vm) / u2);
+            }
+        }
+        CHECK(d_work < 1e-3); // 2.4e-4 at most
+        if (!v.psi)
+        {
+            // the exit angle reached linearly: 0.10 deg, 1.0e-3 U2 on Vu
+            CHECK(d_bet < 0.3 * deg);
+            CHECK(d_vu < 3e-3);
+            CHECK(d_vm < 2e-3);
+        }
+        else
+        {
+            // The work coefficient, r Vu linear along the row: 2.6 deg and 3.7 %
+            // of U2 on Vu, near the hub in the first half of the row, whatever the
+            // slip's distribution. The surface is within 0.17 deg of the design's
+            // angles at the design's points; the design's angle goes from 72 deg at
+            // the hub to -21 deg at mid span there (the hub loaded early, its Vm
+            // low), so that the stream lines of the rerun, 1 % of the span away,
+            // read an angle 1.5 deg off. The design law's sensitivity, not the
+            // inversion's.
+            CHECK(d_bet < 4. * deg);
+            CHECK(d_vu < 0.05);
+            CHECK(d_vm < 0.02);
+        }
+    }
+}
+
 TEST_CASE("design.api_invalid")
 {
     auto psi = [](double) { return 0.6; };
@@ -310,4 +387,19 @@ TEST_CASE("design.api_invalid")
     // neither a metal angle nor a design
     pb.rows[0].design.reset();
     CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+    // a slip model without blades: refused before the run
+    {
+        auto none = designed_impeller({.work_coefficient = psi}, yams::api::Slip{});
+        none.rows[0].blade_count = 0;
+        CHECK_THROWS_AS(yams::api::make_case(none), std::invalid_argument);
+    }
+    // switch_to_direct with a slip that depends on the flow and no slip factor for
+    // the design's flow: refused, where it would give the flow's angle as the metal's
+    {
+        auto sc = yams::api::make_case(designed_impeller({.work_coefficient = psi}, std::nullopt));
+        sc.bld_info_lst[0].slip_flow = yams::api::qiu_slip_flow(12., 80000.);
+        CHECK_THROWS_AS(yams::switch_to_direct(sc), std::invalid_argument);
+    }
+    // Qiu's slip on the axis: none (U2 = 0), and no exception from the solver's loop
+    CHECK(yams::api::qiu_slip_flow(12., 80000.)(0., 0.3, 0., 0., 1., 0.) == 1.);
 }

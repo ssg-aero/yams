@@ -2349,12 +2349,12 @@ TEST_CASE("meridionalapi.slip_distribution")
         for (size_t i = 0; i < ni; i++)
         {
             const double r = g(i, 1).y;
-            const double w = yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch);
+            const double w = yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch, SlipDistribution::StanitzPrian);
             const double t = (r - r_x) / (2. - r_x);
             // (the integral of dm / r by trapezes over the stations: r_x within 1e-4)
             CHECK(w == doctest::Approx(t > 0. ? t * t : 0.).epsilon(1e-3));
             // without pitch: linear from the leading edge
-            CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, 0.) == doctest::Approx(r - 1.));
+            CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, 0., SlipDistribution::StanitzPrian) == doctest::Approx(r - 1.));
             CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch, SlipDistribution::Linear) == doctest::Approx(r - 1.));
             // Casey and Robinson: the last pitch of meridional length, r2 pitch =
             // 1.047 here, half of the row at most: from r = 1.5, as a cube
@@ -2366,13 +2366,13 @@ TEST_CASE("meridionalapi.slip_distribution")
         CHECK(yams::slip_weight(g, 36, 0, int(ni - 1), 1, 2. * std::numbers::pi / 60., SlipDistribution::CaseyRobinson) ==
               doctest::Approx(std::pow((1.9 - (2. - 0.20944)) / 0.20944, 3)).epsilon(1e-4));
         // few blades: from the leading edge (r_x would be 0.48)
-        CHECK(yams::slip_weight(g, 20, 0, int(ni - 1), 1, 2.) == doctest::Approx(0.25));
+        CHECK(yams::slip_weight(g, 20, 0, int(ni - 1), 1, 2., SlipDistribution::StanitzPrian) == doctest::Approx(0.25));
         // on a cylinder: the last 0.71 pitch of the row's length (0.71 * 0.2 here)
         for (size_t i = 0; i < ni; i++)
             g(i, 1).y = 1.;
-        CHECK(yams::slip_weight(g, 32, 0, int(ni - 1), 1, 0.2) == 0.);
-        CHECK(yams::slip_weight(g, int(ni - 1), 0, int(ni - 1), 1, 0.2) == 1.);
-        CHECK(yams::slip_weight(g, 38, 0, int(ni - 1), 1, 0.2) == doctest::Approx(std::pow((0.95 - (1. - 0.142)) / 0.142, 2)));
+        CHECK(yams::slip_weight(g, 32, 0, int(ni - 1), 1, 0.2, SlipDistribution::StanitzPrian) == 0.);
+        CHECK(yams::slip_weight(g, int(ni - 1), 0, int(ni - 1), 1, 0.2, SlipDistribution::StanitzPrian) == 1.);
+        CHECK(yams::slip_weight(g, 38, 0, int(ni - 1), 1, 0.2, SlipDistribution::StanitzPrian) == doctest::Approx(std::pow((0.95 - (1. - 0.142)) / 0.142, 2)));
     }
 
     // The centrifugal impeller, incompressible, Wiesner's slip: the same exit with

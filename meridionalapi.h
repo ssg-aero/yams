@@ -70,7 +70,7 @@ namespace yams::api
     struct Slip
     {
         /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
-        /// Wiesner's model (wiesner_slip), for centrifugal impellers only
+        /// the model `model` (Wiesner's by default, for centrifugal impellers only)
         std::function<double(double)> factor;
         /// The model only on a clearly centrifugal row, r1 / r2 at most
         /// wiesner_ratio_warning (0.9, row_radius_ratio); on any other row no slip,
@@ -128,7 +128,10 @@ namespace yams::api
     inline auto qiu_slip_flow(double z, double rpm)
     {
         return [z, s = rpm < 0. ? -1. : 1.](double, double phi2, double k2, double dk_dm, double sin_gamma, double r2)
-        { return qiu_slip(-s * k2, z, sin_gamma, r2, phi2, s * dk_dm); };
+        {
+            // (on the axis U2 = 0: the slip changes nothing there)
+            return r2 > 0. ? qiu_slip(-s * k2, z, sin_gamma, r2, phi2, s * dk_dm) : 1.;
+        };
     }
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:
@@ -169,7 +172,8 @@ namespace yams::api
     struct Design
     {
         /// Work coefficient psi(l) of a rotor: Vu2 = Vu1 + psi U2, U2 = omega r2 at the
-        /// trailing edge, Vu growing linearly along the stream line through the row
+        /// trailing edge, psi taken at the trailing edge's relative span l, and r Vu
+        /// growing linearly along the stream line through the row
         /// (MeridionalBladeMode::DESIGN_PSI)
         std::function<double(double)> work_coefficient;
         /// Relative flow angle at the trailing edge, rad (yams' convention, as
@@ -1738,7 +1742,10 @@ namespace yams::api
             if (row.slip)
             {
                 b.slip_distribution = row.slip->distribution;
-                if (row.slip->distribution != SlipDistribution::Linear)
+                // (the blade count a model needs, here and not at the end of a run)
+                if (!row.slip->factor && !(effective_blade_count(row) >= 1.))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s slip model needs its blade count");
+                if (row.slip->distribution != SlipDistribution::Linear && row.blade_count + row.splitter_count > 0)
                     b.slip_pitch = 2. * std::numbers::pi / double(row.blade_count + row.splitter_count);
                 if (row.slip->factor)
                 {
@@ -1967,7 +1974,8 @@ namespace yams::api
      * @brief The designed rows of a solved case (BladeRow::design) set in DIRECT mode,
      * with the metal angle that makes the design's flow with the row's slip
      * (switch_to_direct): tan(k2) = tan(beta2) + (1 - sigma) U2 / Vm2 at the trailing
-     * edge, the slip's angle taken off linearly along the row as DIRECT adds it.
+     * edge, the slip's angle taken off along the row as DIRECT adds it (slip_weight,
+     * Slip::distribution).
      *
      * With Wiesner's slip, sigma depends on the metal angle it gives: both are found
      * together on each stream line (fixed point), with the row's effective blade
@@ -1977,6 +1985,16 @@ namespace yams::api
      * gives the design's flow again. As in DIRECT mode, no slip with
      * Slip::centrifugal_only on a row that is not clearly centrifugal.
      *
+     * With Qiu's slip, sigma also takes the slope of the metal angle at the trailing
+     * edge, which is the one this gives when it takes the slip's angle off: sigma
+     * then follows Slip::distribution (on the centrifugal template 0.57 to 0.66 with
+     * CaseyRobinson, 0.87 to 0.95 with Linear), an artefact of the inversion and not
+     * a property of the blade. The row is switched all the same, for the angle
+     * given back to make the design's flow again, and a warning says so.
+     *
+     * @return warnings: Qiu's slip on a designed row; a stream line whose slip
+     * factor and metal angle did not settle (the last values are kept)
+     *
      * The metal angles are on the grid (GridPoint::k of solver_case.gi->g, between
      * the row's edge stations) and BladeInfo::k is their surface k(m, l)
      * (metal_angle_surface; Result::metal_angles after solve).
@@ -1984,8 +2002,9 @@ namespace yams::api
      * @param pb the problem the case was made from (make_case)
      * @param sc its case, solved (curvature_solver)
      */
-    inline void design_to_direct(const Problem &pb, SolverCase<double> &sc)
+    inline std::vector<std::string> design_to_direct(const Problem &pb, SolverCase<double> &sc)
     {
+        std::vector<std::string> warnings;
         const auto &g = *sc.gi->g;
         const size_t nj = g.nCols();
         auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
@@ -2002,10 +2021,23 @@ namespace yams::api
                 continue;
             const double z = effective_blade_count(row);
             std::vector<double> l(nj), sigma(nj);
+            size_t unsettled = 0;
+            if (qiu)
+                warnings.push_back(std::format(
+                    "blade row {}: Qiu's slip on a designed row takes the slope of the metal angle this design gives at the "
+                    "trailing edge, set by the slip's distribution (Slip::distribution) and not by a blade: its slip factor is "
+                    "not to be relied on (Wiesner's does not depend on it)",
+                    row.name));
             for (size_t j = 0; j < nj; j++)
             {
                 const auto &te = g(bld.i2, j);
                 l[j] = te.l / g(bld.i2, nj - 1).l;
+                if (qiu && !(te.y > 0. && te.m > g(bld.i2 - 1, j).m))
+                {
+                    // on the axis (U2 = 0) or without length before the edge: no slip
+                    sigma[j] = 1.;
+                    continue;
+                }
                 if (qiu)
                 {
                     // Qiu: sigma also takes the metal angle's slope at the trailing
@@ -2024,15 +2056,17 @@ namespace yams::api
                     double k2 = te.bet;
                     sigma[j] = model(k2);
                     if (te.Vm > 0. && u2 != 0.)
-                        for (int it = 0; it < 500; it++)
+                    {
+                        bool done = false;
+                        for (int it = 0; it < 500 && !done; it++)
                         {
                             const double k2_new = std::atan(std::tan(te.bet) + (1. - sigma[j]) * u2 / te.Vm);
                             const double sigma_new = model(k2_new);
-                            const bool done = std::abs(sigma_new - sigma[j]) < 1e-13;
+                            done = std::abs(sigma_new - sigma[j]) < 1e-12;
                             sigma[j] += 0.5 * (sigma_new - sigma[j]);
-                            if (done)
-                                break;
                         }
+                        unsettled += !done;
+                    }
                     continue;
                 }
                 // sigma and k2 together: sigma changes little with k2 (as the square
@@ -2060,8 +2094,14 @@ namespace yams::api
                 const double t = (x - l[k - 1]) / (l[k] - l[k - 1]);
                 return (1. - t) * sigma[k - 1] + t * sigma[k];
             };
+            if (unsettled > 0)
+                warnings.push_back(std::format(
+                    "blade row {}: Qiu's slip factor and the metal angle did not settle together on {} stream line(s) of {}; "
+                    "the angle given back may not make the design's flow again",
+                    row.name, unsettled, nj));
         }
         switch_to_direct(sc);
+        return warnings;
     }
 
     /// The fraction of a station's area averaged Vm below which Vm counts as slow
@@ -2393,7 +2433,7 @@ namespace yams::api
             res.status = Status::NotConverged;
         // the designed rows' metal angles, from a converged flow
         if (finite && sc.converged && !sc.diverged && !sc.cancelled)
-            design_to_direct(pb, sc);
+            std::ranges::move(design_to_direct(pb, sc), std::back_inserter(res.warnings));
         for (const auto &bld : sc.bld_info_lst)
             res.metal_angles.push_back(bld.mode == MeridionalBladeMode::DIRECT ? bld.k : nullptr);
         return res;

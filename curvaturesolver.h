@@ -391,7 +391,7 @@ namespace yams
     /// Linear, or pitch <= 0: linear from the leading edge, as the deviation.
     template <typename T>
     T slip_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch,
-                  SlipDistribution distribution = SlipDistribution::StanitzPrian)
+                  SlipDistribution distribution)
     {
         const T m_le = g(i1, j).m, m_te = g(i2, j).m, m = g(i, j).m;
         if (!(pitch > 0) || distribution == SlipDistribution::Linear)
