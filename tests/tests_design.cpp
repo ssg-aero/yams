@@ -222,9 +222,13 @@ TEST_CASE("design.api_qiu_slip")
     using namespace yams::api;
     const double omega = 80000. * std::numbers::pi / 30.;
     auto psi = [](double l) { return 0.7 - 0.05 * l; };
-    for (auto distribution : {SlipDistribution::CaseyRobinson, SlipDistribution::Linear})
+    // with the slip set in near the trailing edge the metal angle's slope there is
+    // the inversion's own, and sigma has no single solution: refused
+    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.model = SlipModel::Qiu})), std::invalid_argument);
+    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::StanitzPrian, .model = SlipModel::Qiu})),
+                    std::invalid_argument);
+    const auto distribution = SlipDistribution::Linear;
     {
-        CAPTURE(int(distribution));
         const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.distribution = distribution, .model = SlipModel::Qiu});
         auto res = solve(pb);
         REQUIRE(res.status == Status::Converged);
@@ -245,15 +249,11 @@ TEST_CASE("design.api_qiu_slip")
             const double sigma = bld.slip(l);
             CHECK(sigma == doctest::Approx(qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm)).epsilon(1e-9));
             CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
-            // (sigma itself follows the distribution, 0.57 to 0.66 with
-            // CaseyRobinson and 0.87 to 0.95 with Linear: an artefact of the
-            // inversion, warned below, that this does not hold as a reference)
-            CHECK(sigma > 0.);
-            CHECK(sigma < 1.);
+            // 0.908 at the hub, 0.913 at mid span, 0.969 at the shroud
+            CHECK(sigma > 0.88);
+            CHECK(sigma < 0.99);
         }
-        // warned: the slip factor is not to be relied on; the fixed point settled
-        REQUIRE(res.warnings.size() == 1);
-        CHECK(res.warnings[0].find("Qiu's slip on a designed row") != std::string::npos);
+        CHECK(res.warnings.empty());
         REQUIRE(res.metal_angles.size() == 1);
         auto direct = pb;
         direct.rows[0].design.reset();

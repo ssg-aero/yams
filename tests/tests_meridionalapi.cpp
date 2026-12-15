@@ -2180,16 +2180,21 @@ TEST_CASE("meridionalapi.qiu_slip")
 {
     using namespace yams::api;
     const auto deg = std::numbers::pi / 180.;
-    // Without blade turning: the radial term, sigma = 1 - F pi cos(b) / Z. Von
-    // Backstrom (2019), table 8: F = 0.854 and sigma = 0.665 at Z = 8, radial blades;
-    // F = 0.900 at Z = 16 and 0.396 at Z = 4, 22.52 deg of backsweep
-    CHECK(qiu_slip(0., 8., 1., 0.078, 0.186, 0.) == doctest::Approx(0.665).epsilon(1e-3));
-    auto shape = [](double b, double z) { return (1. - qiu_slip(b, z, 1., 0.1, 0.2, 0.)) * z / (std::numbers::pi * std::cos(b)); };
-    CHECK(shape(0., 8.) == doctest::Approx(0.854).epsilon(1e-3));
-    CHECK(shape(22.52 * deg, 16.) == doctest::Approx(0.900).epsilon(1e-3));
-    CHECK(shape(22.52 * deg, 4.) == doctest::Approx(0.396).epsilon(2e-3));
-    // the sign of the backsweep does not change F
-    CHECK(shape(-22.52 * deg, 16.) == doctest::Approx(shape(22.52 * deg, 16.)).epsilon(1e-12));
+    // Without blade turning: the radial term, sigma = 1 - F pi cos(b) / Z, with
+    // F = 1 - 2 sin(pi/Z) sin(pi/Z + b) cos(b) - t2 / (s2 cos b). The paper's values
+    // for Eckardt's rotors, 20 blades (4.1): F = 0.86 for rotor O, radial, and 0.72
+    // for rotor A, 30 deg of backsweep, both with a thickness of 9 % of the pitch
+    // (the paper does not give it: the one that makes rotor O's value, rotor A's
+    // then following; without the appendix's factor 2, 0.78 for rotor A)
+    const double r2 = 0.2, pitch = 2. * std::numbers::pi * r2 / 20.;
+    auto shape = [r2](double b, double z, double t2)
+    { return (1. - qiu_slip(b, z, 1., r2, 0.2, 0., t2)) * z / (std::numbers::pi * std::cos(b)); };
+    CHECK(shape(0., 20., 0.09 * pitch) == doctest::Approx(0.86).epsilon(2e-3));
+    CHECK(shape(30. * deg, 20., 0.09 * pitch) == doctest::Approx(0.72).epsilon(1e-2));
+    // thin blades, radial: F = cos(2 pi / Z)
+    CHECK(qiu_slip(0., 8., 1., 0.078, 0.186, 0.) == doctest::Approx(1. - std::cos(std::numbers::pi / 4.) * std::numbers::pi / 8.).epsilon(1e-12));
+    // few blades and much backsweep: F held at 0, no slip left
+    CHECK(qiu_slip(45. * deg, 2., 1., 0.1, 0.2, 0., 0.01) == 1.);
     // axial (sin gamma = 0), no turning: no slip
     CHECK(qiu_slip(30. * deg, 12., 0., 0.05, 0.3, 0.) == 1.);
     // a backsweep growing towards the trailing edge (turning < 0) raises sigma, the
@@ -2229,12 +2234,12 @@ TEST_CASE("meridionalapi.qiu_slip")
             const double sigma = qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm);
             CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-4));
             CHECK(sigma > 0.7);
-            CHECK(sigma < 0.82);
+            CHECK(sigma < 0.9);
             if (j == g.nCols() / 2)
                 sigma_mid.push_back(sigma);
         }
     }
-    // 0.776 and 0.767
+    // 0.818 and 0.810 (0.834 to 0.807 from hub to shroud at 85 m/s)
     CHECK(sigma_mid[1] < sigma_mid[0] - 0.005);
 
     // the mirrored impeller: the same slip

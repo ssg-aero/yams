@@ -463,34 +463,44 @@ double effective_blade_count(const BladeRow &row);
     (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
     défaut au niveau du solveur.
 - **Modèle de glissement de Qiu (`Slip::model = SlipModel::Qiu`, 2026-12-15) :**
-  Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 2011), termes radial et de
-  courbure de l'aube (`qiu_slip`) :
-  σ = 1 − F [π cos b sin γ / Z + s₂ φ₂ / (4 cos b) · dβ/dm],
-  F = 1 − sin(π/Z) sin(π/Z + b) cos b sin γ, b la flèche arrière au BF, s₂ le pas,
-  φ₂ = Vm₂/U₂, dβ/dm la pente de l'angle d'aube au BF (négative si la flèche
-  arrière croît vers le BF : σ monte, d'autant plus que le débit est fort).
-  Wiesner reste le défaut.
-  - **Sources :** l'article d'origine n'a pas été lu. La formule est celle que
-    donnent Waesker et al. (ETC2021-528, éq. 5) ; F reproduit le tableau 8 de von
-    Backström (R&D J. SAIMechE 35, 2019 : 0,854 ; 0,900 ; 0,396) et σ = 0,665 à
-    Z = 8, aubes radiales. Laissés de côté : l'épaisseur d'aube dans F
-    (t₂ / (s₂ cos b)) et le terme de variation de largeur de veine (ρb le long de
-    m), dit petit pour une machine radiale. Le domaine annoncé (r₁/r₂ < F) n'est
-    pas contrôlé. À vérifier sur l'article avant de s'y fier pour un dessin.
+  Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 041018, 2011 ; l'article est
+  dans `refs/`), éq. 8 à 10, termes radial et de courbure de l'aube (`qiu_slip`) :
+  σ = 1 − F π cos b sin γ / Z − F s₂ φ₂ / (4 cos b) · dβ/dm,
+  F = 1 − 2 sin(π/Z) sin(π/Z + b) cos b sin γ − t₂ / (s₂ cos b),
+  b la flèche arrière au BF, Z le nombre d'aubes en sortie (aubes + splitters,
+  quelle que soit leur longueur), s₂ le pas, t₂ l'épaisseur au BF
+  (`Slip::trailing_edge_thickness`), φ₂ = Vm₂/U₂, dβ/dm la pente de l'angle d'aube
+  au BF (négative si la flèche arrière croît vers le BF : σ monte, d'autant plus
+  que le débit est fort). Wiesner reste le défaut.
+  - **Le facteur 2 de F :** l'éq. 6 du corps de l'article ne l'a pas, l'annexe qui
+    la démontre l'a (la corde entre deux BF vaut 2 R₂ sin(π/Z)). Avec lui et une
+    même épaisseur (t₂/s₂ = 0,09, non donnée par l'article) on retrouve les deux
+    valeurs publiées pour les rotors d'Eckardt à 20 aubes : 0,86 (rotor O, radial)
+    et 0,72 (rotor A, 30° de flèche) ; sans lui, 0,78 pour le rotor A. Von
+    Backström (2019, tableau 8) et la première version de ce code suivaient
+    l'éq. 6 ; relevé par la revue indépendante du 2026-12-15. La flèche entre dans
+    F en positif (figure de l'annexe), alors que l'angle d'aube de l'article est
+    négatif en flèche arrière.
+  - **Laissés de côté :** le terme de variation de largeur de veine (éq. 10c, mis
+    à zéro dans toutes les validations de l'article). Le domaine r₁/r₂ < F
+    (éq. 13) n'est pas contrôlé.
   - **Direct :** σ par ligne de courant, réévalué à chaque itération avec le Vm du
     BF (`BladeInfo::slip_flow`, `slip_factor`), la pente de l'angle métal prise
-    entre l'avant-dernière station et le BF. Gabarit centrifuge (12 aubes, flèche
-    arrière qui diminue vers le BF), incompressible : σ = 0,795 / 0,776 / 0,762
-    (moyeu / mi-hauteur / carter) à 85 m/s et 0,791 / 0,767 / 0,748 à 110 m/s,
-    contre 0,837 pour Wiesner ; travail à mi-hauteur 97 500 J/kg contre 108 000.
-    Mêmes statuts et nombres d'itérations que Wiesner.
-  - **Conception :** σ et l'angle métal par point fixe sous-relaxé
-    (`design_to_direct`) ; l'angle rendu redonne le travail à 1,4·10⁻³ près en
-    direct. **Mais σ dépend alors de la répartition du glissement**, qui fixe la
-    pente de l'angle métal au BF : 0,57 à 0,66 avec `CaseyRobinson` (l'aube tourne
-    vers l'avant sur le dernier pas pour défaire le glissement, ce que le terme de
-    courbure de Qiu pénalise), 0,87 à 0,95 avec `Linear`. Couplage à trancher
-    avant d'utiliser Qiu en conception.
+    entre l'avant-dernière station et le BF. Gabarit centrifuge (12 aubes minces,
+    flèche arrière qui diminue vers le BF), incompressible : σ = 0,834 / 0,818 /
+    0,807 (moyeu / mi-hauteur / carter) à 85 m/s et 0,830 / 0,810 / 0,795 à
+    110 m/s, contre 0,837 pour Wiesner ; travail à mi-hauteur 104 800 J/kg contre
+    108 000 à 85 m/s.
+  - **Conception :** la pente de l'angle métal au BF est alors celle que donne
+    l'inversion en retirant l'angle de glissement. Avec le glissement installé sur
+    le dernier pas (`CaseyRobinson`, `StanitzPrian`) elle est grande et σ a
+    plusieurs solutions, différentes d'une ligne de courant à l'autre (0,37 à 0,91
+    sur le gabarit) : **`make_case` refuse une rangée dessinée avec Qiu si la
+    répartition n'est pas `Linear`**. Avec `Linear` : σ = 0,908 / 0,913 / 0,969,
+    trouvé par bissection (`design_to_direct`), et l'angle rendu redonne le
+    travail à 3·10⁻³ près en direct. Ces σ restent plus hauts qu'en direct sur
+    l'aube du gabarit : la pente vient du dessin (r·Vu linéaire), pas d'une aube
+    réelle. Wiesner est à préférer en conception.
 - **Mélange de l'incidence (`Options::incidence_blending`, 2026-12-15) :** en mode
   direct, l'écoulement prenait l'angle métal dès la première station après le BA,
   toute l'incidence étant tournée là quel que soit l'espacement des stations. Avec
