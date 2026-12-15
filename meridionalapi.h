@@ -133,8 +133,8 @@ namespace yams::api
         // initializers written for the earlier ones)
         std::optional<Slip> slip;  ///< none: the flow leaves at the metal angle
         /// Splitter blades (an equivalent blade: the same camber, between the full
-        /// blades): they count in the slip model's blade count, Z = blade_count +
-        /// splitter_count, and nowhere else (no blockage is modelled)
+        /// blades): they count in the slip model's blade count (effective_blade_count,
+        /// with splitter_length), and nowhere else (no blockage is modelled)
         size_t splitter_count{};
         /// The edges by their feet on the walls (or a shape), when their traces are
         /// not given: the leading edge's station is le's, the trailing edge's te's
@@ -143,7 +143,24 @@ namespace yams::api
         /// between the points where they meet the walls. With a trace too: refused.
         std::optional<Station> le;
         std::optional<Station> te;
+        /// The splitters' meridional length over the full blades', in ]0, 1]: a
+        /// splitter counts for that share of a blade in the slip model's blade count
+        /// (effective_blade_count). 1, the default: as a full blade.
+        double splitter_length{1.};
     };
+
+    /// The blade count of a row for its slip model: Z = blade_count + splitter_count
+    /// * splitter_length, a splitter counting for its length's share of a full blade
+    /// (Aungier, Centrifugal Compressors, 2000: z = z_FB + z_SB L_SB / L_FB).
+    /// @throw std::invalid_argument for splitters whose splitter_length is not in ]0, 1]
+    inline double effective_blade_count(const BladeRow &row)
+    {
+        if (row.splitter_count == 0)
+            return double(row.blade_count);
+        if (!(row.splitter_length > 0. && row.splitter_length <= 1.))
+            throw std::invalid_argument("yams: blade row " + row.name + "'s splitter_length is not in ]0, 1]");
+        return double(row.blade_count) + double(row.splitter_count) * row.splitter_length;
+    }
 
     /// Inlet conditions as functions of the relative span l in [0, 1] (hub to shroud).
     /// The inlet mean meridional velocity sets the mass flow; Tt and Pt are the
@@ -1589,6 +1606,7 @@ namespace yams::api
             b.is = (b.i1 + b.i2) / 2;
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
+            effective_blade_count(row); // splitter_length checked, whatever the slip
             b.mode = MeridionalBladeMode::DIRECT;
             b.k = row.metal_angle;
             if (row.slip)
@@ -1607,7 +1625,7 @@ namespace yams::api
                     auto rms = [](const std::vector<detail::Vec2> &st)
                     { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
                     const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
-                    const double z = double(row.blade_count + row.splitter_count);
+                    const double z = effective_blade_count(row);
                     const bool centrifugal = r1 > 0. && r1 < r2;
                     // with centrifugal_only, Wiesner only on a clearly centrifugal row
                     const bool wiesner = row.slip->centrifugal_only ? r1 > 0. && r1 <= wiesner_ratio_warning * r2 : centrifugal;

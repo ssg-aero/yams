@@ -403,13 +403,21 @@ struct BladeRow
     ...                              // the fields of today, unchanged
     std::optional<Slip> slip;        ///< none: the flow leaves at the metal angle
     /// Splitter blades of the row (equivalent blade): they count in the slip
-    /// model's blade count, Z = blade_count + splitter_count
+    /// model's blade count (effective_blade_count)
     size_t splitter_count{};
+    /// The splitters' meridional length over the full blades', in ]0, 1]
+    double splitter_length{1.};
 };
+double effective_blade_count(const BladeRow &row);
 ```
 
+- **Z effectif :** Z = `blade_count` + `splitter_count` × `splitter_length`, un
+  splitter comptant pour la part de sa longueur (Aungier, 2000 : z = z_FB + z_SB
+  L_SB / L_FB). `splitter_length` vaut 1 par défaut (le splitter compte comme une
+  aube, le comportement d'avant) ; hors de ]0, 1], `make_case` refuse.
+
 - **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ = |`metal_angle(1, l)`| l'angle métal au
-  BF mesuré depuis la direction méridienne, Z = `blade_count` + `splitter_count`.
+  BF mesuré depuis la direction méridienne, Z le nombre d'aubes effectif.
   - Correction du rapport des rayons : si r₁/r₂ > ε = exp(−8,16 cos κ₂ / Z), alors
     σ = σ_W·[1 − ((r₁/r₂ − ε)/(1 − ε))³].
   - **Un seul r₁/r₂ par rangée**, comme chez Wiesner : r₁ et r₂ sont les rayons
@@ -627,6 +635,7 @@ Chaque étape est un commit de `feat/radial-channel`.
   | sans glissement | 1 | 136 600 |
   | Wiesner, Z = 12 | 0,837 | 107 700 (−21 %) |
   | Wiesner, Z = 12 + 12 splitters | 0,899 | 118 900 (−13 %) |
+  | Wiesner, Z = 12 + 12 splitters de demi-longueur (Z = 18) | 0,877 | 115 100 au milieu (−16 %) |
 
   - Avec un r₁/r₂ unique (0,50, sous ε = 0,56), la correction ne s'applique pas sur
     cette roue : σ est uniforme en hauteur.

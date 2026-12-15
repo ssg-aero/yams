@@ -2156,6 +2156,66 @@ TEST_CASE("meridionalapi.c_of_z_flat_wall")
     CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
 }
 
+TEST_CASE("meridionalapi.splitter_length")
+{
+    // A splitter counts in the slip's blade count for its length's share of a full
+    // blade: Z = 12 + 12 * 0.5 = 18, between no splitter and splitters as blades.
+    yams::api::BladeRow row;
+    row.name = "impeller";
+    row.blade_count = 12;
+    CHECK(yams::api::effective_blade_count(row) == 12.);
+    row.splitter_length = 0.; // not read without splitters
+    CHECK(yams::api::effective_blade_count(row) == 12.);
+    row.splitter_count = 12;
+    row.splitter_length = 1.;
+    CHECK(yams::api::effective_blade_count(row) == 24.);
+    row.splitter_length = 0.5;
+    CHECK(yams::api::effective_blade_count(row) == 18.);
+    for (double bad : {0., -0.5, 1.5, std::numeric_limits<double>::quiet_NaN()})
+    {
+        row.splitter_length = bad;
+        CHECK_THROWS_AS(yams::api::effective_blade_count(row), std::invalid_argument);
+    }
+
+    auto solve = [](size_t splitters, double length)
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        pb.rows[0].slip = yams::api::Slip{};
+        pb.rows[0].splitter_count = splitters;
+        pb.rows[0].splitter_length = length;
+        auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        return res;
+    };
+    const double omega = 80000. * std::numbers::pi / 30.;
+    const auto none = solve(0, 1.), half = solve(12, 0.5), full = solve(12, 1.);
+    const auto &g = *half.solver_case.gi->g, &g0 = *none.solver_case.gi->g, &g1 = *full.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = half.rows[0];
+    auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+    const double r1 = rms(i_le), r2 = rms(i_te);
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        const auto &p = g(i_te, j);
+        const double sigma = (p.Vu - p.Vm * std::tan(p.k)) / (omega * p.y);
+        CHECK(sigma == doctest::Approx(yams::api::wiesner_slip(std::abs(p.k), 18., r1, r2)).epsilon(1e-4));
+        // the work is between that of no splitter and that of splitters as blades
+        auto work = [j](const auto &grid, const auto &res) { return grid(res.rows[0].i_te, j).H - grid(res.rows[0].i_le - 1, j).H; };
+        CHECK(work(g, half) > work(g0, none));
+        CHECK(work(g, half) < work(g1, full));
+    }
+
+    // refused by make_case, with or without slip
+    auto pb = yams::tests::centrifugal_problem();
+    pb.rows[0].splitter_count = 12;
+    pb.rows[0].splitter_length = 1.2;
+    CHECK_THROWS_AS(yams::api::make_case(pb), std::invalid_argument);
+}
+
 TEST_CASE("meridionalapi.wiesner_by_hand")
 {
     // Radial blades (kappa2 = 0), Z = 12, r1 / r2 = 0.8, over eps = exp(-8.16 / 12):
