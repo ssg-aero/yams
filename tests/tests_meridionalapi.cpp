@@ -2184,7 +2184,16 @@ TEST_CASE("meridionalapi.slip_distribution")
             CHECK(w == doctest::Approx(t > 0. ? t * t : 0.).epsilon(1e-3));
             // without pitch: linear from the leading edge
             CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, 0.) == doctest::Approx(r - 1.));
+            CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch, SlipDistribution::Linear) == doctest::Approx(r - 1.));
+            // Casey and Robinson: the last pitch of meridional length, r2 pitch =
+            // 1.047 here, half of the row at most: from r = 1.5, as a cube
+            const double x = (r - 1.5) / 0.5;
+            CHECK(yams::slip_weight(g, int(i), 0, int(ni - 1), 1, pitch, SlipDistribution::CaseyRobinson) ==
+                  doctest::Approx(x > 0. ? x * x * x : 0.).epsilon(1e-9));
         }
+        // 60 blades: the last r2 pitch = 0.209 of the length
+        CHECK(yams::slip_weight(g, 36, 0, int(ni - 1), 1, 2. * std::numbers::pi / 60., SlipDistribution::CaseyRobinson) ==
+              doctest::Approx(std::pow((1.9 - (2. - 0.20944)) / 0.20944, 3)).epsilon(1e-4));
         // few blades: from the leading edge (r_x would be 0.48)
         CHECK(yams::slip_weight(g, 20, 0, int(ni - 1), 1, 2.) == doctest::Approx(0.25));
         // on a cylinder: the last 0.71 pitch of the row's length (0.71 * 0.2 here)

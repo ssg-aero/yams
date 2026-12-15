@@ -86,6 +86,27 @@ namespace yams
         DIRECT
     };
 
+    /// How a row's slip sets in along it (BladeInfo::slip_distribution, slip_weight):
+    /// the exit is the same, the loading inside the row is not.
+    enum class SlipDistribution
+    {
+        /// The slip's angle grows linearly from the leading edge
+        Linear,
+        /// The flow follows the blades up to where the integral of dm / r to the
+        /// trailing edge is 0.71 times the angular width of the passage there, then
+        /// leaves them along a parabola of the meridional length (Stanitz and Prian,
+        /// NACA TN 2421, 1951, eq. 12 and 13: ln(r_x / r_2) = -0.71 dtheta
+        /// sin(alpha)). On a radial impeller of 12 blades, the last 31 % of the
+        /// radius; of 24, the last 17 %.
+        StanitzPrian,
+        /// The deviation builds up over the last blade pitch of the row's meridional
+        /// length (the pitch at the trailing edge's radius), half of the row at most,
+        /// as the cube of the distance (Casey and Robinson, Radial Flow
+        /// Turbocompressors, 2021, 15.7.1: the blending factors of their throughflow
+        /// code, after Traupel and Wilkinson)
+        CaseyRobinson,
+    };
+
     template <typename T>
     struct BladeInfo{
         std::string name;
@@ -117,10 +138,11 @@ namespace yams
         /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
         /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
         std::function<T(T)> slip;
+        /// How the slip sets in along the row (slip_weight)
+        SlipDistribution slip_distribution{SlipDistribution::Linear};
         /// The angular width of the passage between blades at the trailing edge, rad
-        /// (2 pi over the blades there, splitters included): where the slip sets in
-        /// along the row (slip_weight, after Stanitz and Prian). 0: the slip's angle
-        /// grows linearly from the leading edge.
+        /// (2 pi over the blades there, splitters included), for slip_distribution
+        /// StanitzPrian and CaseyRobinson (0: Linear)
         T slip_pitch{};
     };
 

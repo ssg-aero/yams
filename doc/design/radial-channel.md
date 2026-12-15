@@ -434,6 +434,26 @@ double effective_blade_count(const BladeRow &row);
     la pente de l'aube en x : identique si sin κ est lui-même parabolique sur ce
     tronçon ;
   - 12 aubes, radial : les derniers 31 % du rayon ; 24 aubes : 17 %.
+  - `CaseyRobinson` suit Casey et Robinson (*Radial Flow Turbocompressors*, 2021,
+    § 15.7.1), les facteurs de mélange de leur code throughflow d'après Traupel et
+    Wilkinson : la déviation ne s'installe que sur le dernier pas d'aube de
+    longueur méridienne (le pas au rayon du BF), la moitié de la rangée au plus.
+    Ils donnent le facteur d'entrée, (1 − x)³ sur un pas depuis le BA (éq. 15.41
+    et 15.42), et « une approche similaire » pour la sortie : yams en prend le
+    miroir, x³. Ils mélangent la vitesse tangentielle, yams l'écart d'angle.
+  - Comparaison sur le gabarit centrifuge (12 aubes, 80 000 tr/min, 85 m/s), à
+    mi-hauteur, r·Vu à mi-rangée rapporté à celui du BF :
+
+    | Cas | `Linear` | `StanitzPrian` | `CaseyRobinson` |
+    |---|---|---|---|
+    | incompressible | 0,250, convergé | 0,329, convergé | 0,329, convergé |
+    | compressible | 0,218, convergé | 0,331, 9 points au plancher | 0,331, 9 points |
+    | compressible, non prolongé | 0,130, convergé | 0,230, 15 points | 0,230, 15 points |
+
+    Travail au BF identique à 10⁻⁴ près entre les trois. Les points au plancher
+    sont tous sur la ligne de moyeu, au milieu de la roue (stations 19 à 27 d'une
+    rangée 11 à 44) : là où les deux répartitions non linéaires laissent
+    l'écoulement suivre l'aube, elles donnent la même chose.
   - Effet : même sortie (σ, travail), mais la roue est aussi chargée que sans
     glissement jusqu'à x. Sur le gabarit centrifuge au point nominal en
     compressible, les points au plancher de Vm au moyeu dans le coude, présents

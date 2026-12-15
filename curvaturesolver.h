@@ -369,23 +369,39 @@ namespace yams
     /// j, in a row of stations i1 to i2 whose passage is `pitch` wide at the trailing
     /// edge (rad, BladeInfo::slip_pitch).
     ///
-    /// pitch > 0, after Stanitz and Prian (NACA TN 2421, 1951): none where the flow
-    /// is guided by the blades, up to the point x of the stream line where the
-    /// integral of dm / r to the trailing edge is 0.71 pitch (their eq. 13, ln(r_x /
-    /// r_2) = -0.71 pitch sin(alpha), for a stream surface of constant slope alpha;
-    /// on a cylinder, the last 0.71 pitch of the row's length); then a parabola of
-    /// the meridional length from x to the trailing edge, without slope at x (their
-    /// eq. 12, a parabola of the radius for sin(beta), which is one of the length on
-    /// a surface of constant slope). From the leading edge when x would be upstream
-    /// of it (few blades, a short row).
+    /// StanitzPrian (NACA TN 2421, 1951): none where the flow is guided by the
+    /// blades, up to the point x of the stream line where the integral of dm / r to
+    /// the trailing edge is 0.71 pitch (their eq. 13, ln(r_x / r_2) = -0.71 pitch
+    /// sin(alpha), for a stream surface of constant slope alpha; on a cylinder, the
+    /// last 0.71 pitch of the row's length); then a parabola of the meridional length
+    /// from x to the trailing edge, without slope at x (their eq. 12, a parabola of
+    /// the radius for sin(beta), which is one of the length on a surface of constant
+    /// slope). From the leading edge when x would be upstream of it (few blades, a
+    /// short row).
     ///
-    /// pitch <= 0: linear from the leading edge, as the deviation.
+    /// CaseyRobinson (Radial Flow Turbocompressors, 2021, 15.7.1): none up to one
+    /// blade pitch of meridional length before the trailing edge, the pitch at the
+    /// trailing edge's radius (r2 pitch), and half of the row's length at most; then
+    /// the cube of the distance from there to the trailing edge. (They give the
+    /// inlet's blending factor, (1 - x)^3 over one pitch from the leading edge, 0.5
+    /// of the length at most, their eq. 15.41 and 15.42, and "a similar approach"
+    /// for the deviation towards the trailing edge: its mirror is taken here. They
+    /// blend the swirl velocity, this the angle.)
+    ///
+    /// Linear, or pitch <= 0: linear from the leading edge, as the deviation.
     template <typename T>
-    T slip_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    T slip_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch,
+                  SlipDistribution distribution = SlipDistribution::StanitzPrian)
     {
         const T m_le = g(i1, j).m, m_te = g(i2, j).m, m = g(i, j).m;
-        if (!(pitch > 0))
+        if (!(pitch > 0) || distribution == SlipDistribution::Linear)
             return (m - m_le) / (m_te - m_le);
+        if (distribution == SlipDistribution::CaseyRobinson)
+        {
+            const T length = std::min(g(i2, j).y * pitch, (m_te - m_le) / 2);
+            const T t = (m - (m_te - length)) / length;
+            return t > 0 ? t * t * t : T{};
+        }
         const T target = stanitz_prian_constant<T> * pitch;
         T m_x = m_le, sum{};
         for (int n = i2; n > i1; n--)
@@ -447,7 +463,7 @@ namespace yams
                 // with the trailing edge's own mass flow balance, and the slip's
                 // angle at that station chased the Vm it was solving for. Its
                 // deviation from k2 taken through the row by slip_weight: near the
-                // trailing edge (Stanitz and Prian) or as the deviation above (the
+                // trailing edge (BladeInfo::slip_distribution) or as the deviation above (the
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
                 // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
@@ -460,7 +476,7 @@ namespace yams
                     {
                         const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
                         const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
-                        g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch) * (bet2 - te.k);
+                        g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch, bld->slip_distribution) * (bet2 - te.k);
                     }
                 }
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;

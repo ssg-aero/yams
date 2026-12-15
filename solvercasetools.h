@@ -155,7 +155,7 @@ namespace yams
                     {
                         auto &gp = g(i, j);
                         const T w = (gp.m - le.m) / (te.m - le.m);
-                        const T w_slip = slip_weight(g, i, i1, i2, int(j), bld_info.slip_pitch);
+                        const T w_slip = slip_weight(g, i, i1, i2, int(j), bld_info.slip_pitch, bld_info.slip_distribution);
                         gp.k = gp.bet - w * s * dev(i) - w_slip * (bet2s - k2);
                     }
                 }
