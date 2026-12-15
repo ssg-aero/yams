@@ -1,6 +1,7 @@
 #pragma once
 #include <gbs/math.ixx>
-#include <boost/math/tools/minima.hpp>
+#include <boost/math/tools/toms748_solve.hpp>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 namespace yams
@@ -64,45 +65,43 @@ namespace yams
         return (1 + (sig + 0.25 * std::pow(sig, 4)) * std::pow((b1 / 53), 2.5)) / std::exp(3.1 * sig);
     }
 
+    /// Deviation off design (deg): the reference one, the incidence's effect and that
+    /// of the meridional velocity ratio (Aungier), 10 (1 - Vm2 / Vm1). Without an
+    /// inlet meridional velocity (a case not initialised yet) that last term is left out.
     auto d(auto d_opt, auto sig, auto b1, auto i, auto i_opt, auto Vm1, auto Vm2)
     {
         auto slope_ = d_d_opt_q_d_i(sig, b1);
-        return d_opt + slope_ * (i - i_opt) + 10 * (1 - Vm2 / Vm1);
+        auto d_ = d_opt + slope_ * (i - i_opt);
+        if (Vm1 > 0 && std::isfinite(Vm2 / Vm1))
+            d_ += 10 * (1 - Vm2 / Vm1);
+        return d_;
     }
 
     template <typename T>
     T dev_cmp_ax(T b1, T k1, T sig12, T th12, T g12, T a12, T c12, T tb12, T Vm1, T Vm2, T Ksh = 1.0)
     {
-        // auto a1_opt_herrig = design_angle_of_attack_herrig(sig12,th12,a12,c12,Kti(tb12,c12), Ksh);
-        // auto b1_opt = a1_opt_herrig + g12;
-        // auto i1_opt_herrig = b1_opt - k1;
-
-        // auto eq_i_opt_lieblein = [=, eps = 0.001](auto x, size_t d = 0)
-        // {
-        //     if (d == 0)
-        //         return i_opt_lieblein(th12, x, sig12, Kti(tb12, c12), Ksh) - (x - k1);
-        //     else if (d == 1)
-        //         return (i_opt_lieblein(th12, x + eps / 2, sig12, Kti(tb12, c12), Ksh) - i_opt_lieblein(th12, x - eps / 2, sig12, Kti(tb12, c12), Ksh)) / eps;
-        //     else if (d == 2)
-        //         return (i_opt_lieblein(th12, x + eps, sig12, Kti(tb12, c12), Ksh) + i_opt_lieblein(th12, x - eps, sig12, Kti(tb12, c12), Ksh) - 2 * i_opt_lieblein(th12, x, sig12, Kti(tb12, c12), Ksh)) / eps / eps;
-        //     else
-        //         return 0.;
-        // };
-
-        // auto i1_opt_lieblein = gbs::newton_solve<T>(eq_a1_opt_lieblein, 0, b1) - k1;
-
-        // b1_opt (deg) such that i_opt_lieblein(b1_opt) == b1_opt - k1, searched in [-85, 85]
+        // b1_opt (deg), the inlet angle of optimal incidence: the root of
+        // i_opt_lieblein(b1) = b1 - k1 in [0, 85] (the correlations take positive
+        // angles; the difference decreases with b1), or the bound it is nearest to
         auto eq_i_opt_lieblein = [=](T x)
         {
-            return std::abs(i_opt_lieblein(th12, x, sig12, Kti(tb12, c12), Ksh) - (x - k1));
+            return i_opt_lieblein(th12, x, sig12, Kti(tb12, c12), Ksh) - (x - k1);
         };
-        std::uintmax_t max_iter{200};
-        auto [b1_opt, fMin] = boost::math::tools::brent_find_minima(
-            eq_i_opt_lieblein,
-            T(-85), T(85),
-            std::numeric_limits<T>::digits / 2,
-            max_iter
-        );
+        const T lo{0}, hi{85};
+        T b1_opt{};
+        if (!(eq_i_opt_lieblein(lo) > 0))
+            b1_opt = lo;
+        else if (!(eq_i_opt_lieblein(hi) < 0))
+            b1_opt = hi;
+        else
+        {
+            std::uintmax_t max_iter{200};
+            auto [x1, x2] = boost::math::tools::toms748_solve(
+                eq_i_opt_lieblein, lo, hi,
+                boost::math::tools::eps_tolerance<T>(std::numeric_limits<T>::digits - 4),
+                max_iter);
+            b1_opt = (x1 + x2) / 2;
+        }
         auto i1_opt_lieblein = b1_opt - k1;
 
         auto d2_opt = d_opt(sig12, b1_opt, th12, Ktd(tb12, c12), Ksh, m10_naca65);

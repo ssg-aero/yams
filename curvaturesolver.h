@@ -341,6 +341,23 @@ namespace yams
         integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
     }
 
+    /// The sign a deviation (BladeInfo::dev, positive: less turning) is added to the
+    /// metal angle with, on a stream line of metal angles k1 at the leading edge and
+    /// k2 at the trailing edge: that of k1 - k2, the flow leaving between the blade's
+    /// outlet direction and its inlet one (a compressor's |beta2| is over |k2|, a
+    /// turbine's under). Without camber (under 1e-9 rad), the sign of k2, as for a
+    /// compressor; 1 for an uncambered blade along the meridional direction.
+    template <typename T>
+    T deviation_sign(T k1, T k2)
+    {
+        const T camber = k1 - k2, tol = 1e-9;
+        if (camber > tol)
+            return 1;
+        if (camber < -tol)
+            return -1;
+        return k2 < 0 ? -1 : 1;
+    }
+
     template <typename T>
     auto eq_massflow_blade_direct(T vmi, SolverCase<T> &solver_case, int i, int i1, int i2, bool integrate) -> void
     {
@@ -369,12 +386,11 @@ namespace yams
                 const T w = (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
                 if(bld && bld->dev)
                 {
+                    // BladeInfo::dev is how much less than the blade the flow is
+                    // turned: applied against the camber, whatever the signs of the
+                    // angles and of the rotation speed
                     dev = bld->dev(g(i, j).l / g(i, nj - 1).l);
-                    dev *= w;
-                }
-                if(g(i, j).omg>0.)
-                {
-                    dev = -dev;
+                    dev *= w * deviation_sign(g(i1, j).k, g(i2, j).k);
                 }
                 g(i, j).bet = g(i, j).k + dev; 
                 // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),

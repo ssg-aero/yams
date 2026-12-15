@@ -96,6 +96,11 @@ namespace yams
         T Ksh  = 1.;
         size_t z_{2};
         std::function<T(T)> omg_;
+        /// Deviation at the trailing edge (rad), against the relative span, in DIRECT
+        /// mode: how much less than the blade the flow is turned (positive: less
+        /// turning, negative: more), whatever the signs of the metal angles and of the
+        /// rotation speed (deviation_sign). It grows linearly from the leading edge.
+        /// Set by the solver from Lieblein's correlation with compute_dev.
         std::function<T(T)> dev;
         std::function<T(T)> mu;
         MeridionalBladeMode mode = MeridionalBladeMode::DIRECT;

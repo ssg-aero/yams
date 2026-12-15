@@ -389,7 +389,7 @@ namespace yams
                     auto b1 = std::max<T>(0,g(i1, j).bet * deg * sng);
                     auto th = k1 - k2;
                     auto cax = g(i2, j).m - g(i1, j).m;
-                    auto c = cax / std::cos(gam);
+                    auto c = cax / std::cos(gam / deg); // gam is in degrees, as k1 and k2 here
                     auto s = g(i2, j).y * 2 * std::numbers::pi_v<T> / bld_info.z_;
                     auto sig = c / s;
                     auto a = bld_info.max_cam_pos ? bld_info.max_cam_pos(v_) : 0.44;
@@ -398,7 +398,9 @@ namespace yams
                     auto Vm2 = g(i2, j).Vm;
                     auto Ksh = bld_info.Ksh;
                     v[j] = v_;
-                    dev[j] = dev_cmp_ax(b1, k1, sig, th, gam, a, c, tb, Vm1, Vm2, Ksh) / deg * sng;
+                    // how much less than the blade the flow is turned (BladeInfo::dev):
+                    // the solver gives it its sign (deviation_sign)
+                    dev[j] = dev_cmp_ax(b1, k1, sig, th, gam, a, c, tb, Vm1, Vm2, Ksh) / deg;
                 }
                 gbs::BSCfunction<T> f_dev = gbs::interpolate(dev, v, 1);
                 bld_info.dev = f_dev;
