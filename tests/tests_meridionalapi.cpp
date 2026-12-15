@@ -1417,6 +1417,7 @@ namespace
             CHECK(fr.j_first <= fr.j_last);
             CHECK(fr.j_last < nj);
             size_t inside = 0;
+            std::array<bool, 4> reached{}; // box_min (z, r), box_max (z, r)
             for (size_t i = fr.i_first; i <= fr.i_last; i++)
                 for (size_t j = 0; j < nj; j++)
                     if (floor[i * nj + j] == 1)
@@ -1429,13 +1430,17 @@ namespace
                             const double x = c == 0 ? g(i, j).x : g(i, j).y;
                             CHECK(x >= fr.box_min[c]);
                             CHECK(x <= fr.box_max[c]);
+                            reached[c] = reached[c] || x == fr.box_min[c];
+                            reached[2 + c] = reached[2 + c] || x == fr.box_max[c];
                         }
                     }
             CHECK(inside == fr.points);
             CHECK(fr.points > 0);
+            // each bound of the box is a floor point's coordinate
+            CHECK(std::ranges::all_of(reached, std::identity{}));
             CHECK(fr.low_vm_area_share >= 0.);
             CHECK(fr.low_vm_area_share <= 1.);
-            // the box is the floor points' own: first and last in it, its corners reached
+            // first and last are floor points, so in the box
             for (size_t c = 0; c < 2; c++)
             {
                 CHECK(fr.box_min[c] <= fr.first[c]);

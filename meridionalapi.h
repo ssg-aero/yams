@@ -438,7 +438,8 @@ namespace yams::api
         /// low_vm_fraction (half) of its area averaged Vm, Vm and r linear between the
         /// stream lines, the largest over its stations (low_vm_area_share): in
         /// [0, 1], the size of the slow zone, converged with the stream lines from
-        /// the default 11 (to about 0.02). It counts the whole station, the floor
+        /// the default 11 (within about 0.023 from 11 to 31 stream lines, about
+        /// +0.01 from 41 to 61 stations). It counts the whole station, the floor
         /// points' zone and any other slow part. On Turbo Blade Forge's
         /// ko_impeller_1 at 100 m/s: 0.45 in its bend, 0.16 at its outlet.
         double low_vm_area_share{};
@@ -1819,8 +1820,8 @@ namespace yams::api
     ///   channel's shroud). At 0.1 the share is 0 but on 3 to 8 stream lines; at 0.3
     ///   it goes from 0.072 to 0.125 between 11 and 21.
     /// - The cost: a valid profile has slow parts too, the demo channel 0.105 at
-    ///   80 m/s, Rotor 37 at design 0. The share is the size of the slow zone around
-    ///   the floor points, not a criterion of stall; the floor points are.
+    ///   80 m/s, Rotor 37 at design 0. The share is the size of the station's slow
+    ///   zone, not a criterion of stall; the floor points are.
     inline constexpr double low_vm_fraction = 0.5;
 
     /// The share of station i's area 2 pi int r dl where Vm is below fraction of

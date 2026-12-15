@@ -814,7 +814,8 @@ Le bilan de Vm²/2 du moyeu au shroud, à 100 m/s, terme par terme le long des s
     moyenne de la station (`low_vm_fraction`), avec Vm et r linéaires entre les
     lignes de courant. C'est la plus grande sur ses stations.
     - Cette part converge avec le nombre de lignes de courant à partir des 11 par
-      défaut, à 0,02 près. Sur le canal de démo de tbf à 50 m/s, la suite au shroud
+      défaut : au plus environ 0,023 d'écart de 11 à 31 lignes, et environ +0,01 de
+      41 à 61 stations. Sur le canal de démo de tbf à 50 m/s, la suite au shroud
       dans le rotor donne 0,207, 0,242, 0,258, 0,252 et 0,248 pour 6, 8, 11, 16 et
       21 lignes.
     - La première version (55f92ee) donnait la part des tubes voisins des points au
