@@ -364,6 +364,13 @@ namespace yams::api
         /// flow staying right where the run converges (Vm r within 0.2 % on that
         /// diffuser at 0.45).
         double warn_crossing_cos_with_gradient{0.5};
+        /// The incidence of each blade row fades over its first blade pitch of
+        /// meridional length, half of the row at most, as (1 - x)^3
+        /// (incidence_weight; Casey and Robinson, Radial Flow Turbocompressors, 2021,
+        /// 15.7.1), the pitch 2 pi r1 / blade_count. False: the flow takes the metal
+        /// angle at the first station after the leading edge, all the incidence
+        /// turned there whatever the stations' spacing.
+        bool incidence_blending{false};
     };
 
     using yams::default_relax_constant;
@@ -1659,6 +1666,8 @@ namespace yams::api
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
             effective_blade_count(row); // splitter_length checked, whatever the slip
+            if (opt.incidence_blending && row.blade_count > 0)
+                b.incidence_pitch = 2. * std::numbers::pi / double(row.blade_count);
             if (!row.design)
             {
                 b.mode = MeridionalBladeMode::DIRECT;

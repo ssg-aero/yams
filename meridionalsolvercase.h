@@ -144,6 +144,11 @@ namespace yams
         /// (2 pi over the blades there, splitters included), for slip_distribution
         /// StanitzPrian and CaseyRobinson (0: Linear)
         T slip_pitch{};
+        /// The angular width of the passage between blades at the leading edge, rad
+        /// (2 pi over the blades there), in DIRECT mode: the incidence fades over
+        /// the first blade pitch of the row (incidence_weight). 0: the flow takes
+        /// the metal angle from the first station after the leading edge.
+        T incidence_pitch{};
     };
 
     enum class MeridionalBC

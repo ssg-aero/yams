@@ -462,6 +462,19 @@ double effective_blade_count(const BladeRow &row);
   - **Décision de Sébastien (2026-12-15) : `CaseyRobinson` par défaut** dans l'API
     (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
     défaut au niveau du solveur.
+- **Mélange de l'incidence (`Options::incidence_blending`, 2026-12-15) :** en mode
+  direct, l'écoulement prenait l'angle métal dès la première station après le BA,
+  toute l'incidence étant tournée là quel que soit l'espacement des stations. Avec
+  l'option (fausse par défaut), l'incidence (β − κ au BA) reste dans l'angle de
+  l'écoulement avec le poids (1 − x)³, x la distance méridienne depuis le BA
+  rapportée à un pas d'aube au BA (2π r₁ / Z), la moitié de la rangée au plus
+  (`incidence_weight`, `BladeInfo::incidence_pitch` ; Casey et Robinson, § 15.7.1,
+  éq. 15.41 et 15.42 ; eux mélangent la vitesse tangentielle, yams l'angle).
+  - Rotor 37 à 150 m/s (5 à 17° d'incidence) : 116 itérations au lieu de 118, le
+    travail à 4·10⁻⁴ près, 3,3° des 9,5° d'incidence encore là à la première
+    station à mi-hauteur. Rotor 37 à 227 m/s, gabarit centrifuge incompressible et
+    compressible (85 et 60 m/s) : même statut, travail à 10⁻³ près, itérations
+    égales ou 1 à 4 de moins.
 - **Rangée dessinée (`BladeRow::design`, 2026-12-15) :** à la place de l'angle
   métal, le coefficient de travail ψ(l) (Vu₂ = Vu₁ + ψ U₂, r·Vu linéaire le long de
   la ligne de courant) ou l'angle relatif de sortie β₂(l). `solve` trouve

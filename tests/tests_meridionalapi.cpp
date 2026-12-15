@@ -2176,6 +2176,72 @@ TEST_CASE("meridionalapi.c_of_z_flat_wall")
     CHECK(b.c_of_z(0.5) == doctest::Approx(0.5));
 }
 
+TEST_CASE("meridionalapi.incidence_blending")
+{
+    // Casey and Robinson's inlet blending factor: (1 - x)^3 over one blade pitch of
+    // meridional length from the leading edge, half of the row at most. A grid of
+    // axial stream lines at r = 1, a row from m = 0 to 1.
+    {
+        const size_t ni = 21, nj = 3;
+        yams::MeridionalGrid<double> g(ni, nj);
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                g(i, j).x = double(i) / (ni - 1);
+                g(i, j).y = 1.;
+                g(i, j).m = g(i, j).x;
+            }
+        const int i2 = int(ni - 1);
+        CHECK(yams::incidence_weight(g, 0, 0, i2, 1, 0.2) == 1.);
+        CHECK(yams::incidence_weight(g, 2, 0, i2, 1, 0.2) == doctest::Approx(0.125)); // x = 0.5
+        CHECK(yams::incidence_weight(g, 4, 0, i2, 1, 0.2) == doctest::Approx(0.).epsilon(1e-12));
+        CHECK(yams::incidence_weight(g, 10, 0, i2, 1, 0.2) == 0.);
+        // widely spaced blades: half of the row
+        CHECK(yams::incidence_weight(g, 5, 0, i2, 1, 2.) == doctest::Approx(0.125));
+        CHECK(yams::incidence_weight(g, 10, 0, i2, 1, 2.) == doctest::Approx(0.).epsilon(1e-12));
+        // without pitch: none past the leading edge
+        CHECK(yams::incidence_weight(g, 0, 0, i2, 1, 0.) == 1.);
+        CHECK(yams::incidence_weight(g, 1, 0, i2, 1, 0.) == 0.);
+    }
+
+    // Rotor 37, 5 to 17 deg of incidence: with the blending the flow keeps a share
+    // of it over the first stations of the row, and the row does the same work
+    auto solve = [](bool blending)
+    {
+        auto pb = yams::tests::rotor37();
+        pb.options.incidence_blending = blending;
+        auto res = yams::api::solve(pb);
+        REQUIRE(res.status == yams::api::Status::Converged);
+        return res;
+    };
+    const auto off = solve(false), on = solve(true);
+    CHECK(off.solver_case.bld_info_lst[0].incidence_pitch == 0.);
+    const double pitch = 2. * std::numbers::pi / 36.;
+    CHECK(on.solver_case.bld_info_lst[0].incidence_pitch == doctest::Approx(pitch));
+    // 116 iterations against 118
+    CHECK(on.iterations <= off.iterations + 5);
+    const auto &g = *on.solver_case.gi->g, &g0 = *off.solver_case.gi->g;
+    const auto [i_le, i_te] = on.rows[0];
+    const auto deg = std::numbers::pi / 180.;
+    for (size_t j = 0; j < g.nCols(); j++)
+    {
+        CAPTURE(j);
+        const double incidence = g(i_le, j).bet - g(i_le, j).k;
+        CHECK(std::abs(incidence) > 4. * deg);
+        for (size_t i = i_le + 1; i <= i_te; i++)
+        {
+            const double w = yams::incidence_weight(g, int(i), int(i_le), int(i_te), int(j), pitch);
+            // (within the convergence: the metal angle is the moved stream line's)
+            CHECK(g(i, j).bet - g(i, j).k == doctest::Approx(w * incidence).epsilon(1e-3));
+            CHECK(g0(i, j).bet == doctest::Approx(g0(i, j).k).epsilon(1e-4));
+        }
+        // a third of the incidence left at the first station after the leading edge
+        // at mid span (3.3 of 9.5 deg), none by the trailing edge
+        CHECK(yams::incidence_weight(g, int(i_le + 1), int(i_le), int(i_te), int(j), pitch) > 0.1);
+        CHECK(g(i_te, j).H - g(i_le - 1, j).H == doctest::Approx(g0(i_te, j).H - g0(i_le - 1, j).H).epsilon(1e-3));
+    }
+}
+
 TEST_CASE("meridionalapi.slip_distribution")
 {
     using yams::api::SlipDistribution;

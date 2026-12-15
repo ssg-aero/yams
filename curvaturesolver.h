@@ -422,6 +422,31 @@ namespace yams
         return t > 0 ? t * t : T{};
     }
 
+    /// The share of a row's incidence (the flow's angle at the leading edge less the
+    /// metal's) left in the flow's angle at station i of stream line j, in a row of
+    /// stations i1 to i2 whose passage is `pitch` wide at the leading edge (rad,
+    /// BladeInfo::incidence_pitch): (1 - x)^3, x the meridional distance from the
+    /// leading edge over one blade pitch there (r1 pitch), half of the row's length
+    /// at most; 0 further in. 1 at the leading edge. Casey and Robinson, Radial Flow
+    /// Turbocompressors, 2021, 15.7.1, eq. 15.41 and 15.42 (Wilkinson's blending
+    /// factor; they blend the swirl velocity, this the angle).
+    /// pitch <= 0: 0 past the leading edge, the flow on the blade from the first
+    /// station after it.
+    template <typename T>
+    T incidence_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    {
+        if (i <= i1)
+            return 1;
+        if (!(pitch > 0))
+            return 0;
+        const T m_le = g(i1, j).m, m_te = g(i2, j).m;
+        const T length = std::min(g(i1, j).y * pitch, (m_te - m_le) / 2);
+        if (!(length > 0))
+            return 0;
+        const T x = (g(i, j).m - m_le) / length;
+        return x < 1 ? (1 - x) * (1 - x) * (1 - x) : T{};
+    }
+
     template <typename T>
     auto eq_massflow_blade_direct(T vmi, SolverCase<T> &solver_case, int i, int i1, int i2, bool integrate) -> void
     {
@@ -479,6 +504,11 @@ namespace yams
                         g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch, bld->slip_distribution) * (bet2 - te.k);
                     }
                 }
+                // incidence: the leading edge's flow angle against the metal's, fading
+                // over the first blade pitch (the blade partly transparent there,
+                // in place of all the turning to the metal angle at the first station)
+                if (bld && bld->incidence_pitch > 0.)
+                    g(i, j).bet += incidence_weight(g, i, i1, i2, j, bld->incidence_pitch) * (g(i1, j).bet - g(i1, j).k);
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
             compute_gas_properties(solver_case,i); // needed for span grad
