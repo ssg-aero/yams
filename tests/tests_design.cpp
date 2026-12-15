@@ -166,6 +166,36 @@ TEST_CASE("design.api_work_coefficient")
         }
         k2_hub.push_back(g(i_te, 0).k);
 
+        // the metal angle's surface: the grid's values at the grid's points
+        REQUIRE(res.metal_angles.size() == 1);
+        const auto &k = res.metal_angles[0];
+        REQUIRE(k);
+        for (size_t i = i_le; i <= i_te; i++)
+            for (size_t j = 0; j < nj; j++)
+            {
+                const double m = (g(i, j).m - g(i_le, j).m) / (g(i_te, j).m - g(i_le, j).m);
+                const double l = (g(i, j).l - g(i, 0).l) / (g(i, nj - 1).l - g(i, 0).l);
+                CHECK(k(m, l) == doctest::Approx(g(i, j).k).epsilon(1e-12));
+            }
+        // between two stream lines at the trailing edge, between their angles
+        {
+            const double l = 0.5 * (g(i_te, 3).l + g(i_te, 4).l) / g(i_te, nj - 1).l;
+            CHECK(k(1., l) == doctest::Approx(0.5 * (g(i_te, 3).k + g(i_te, 4).k)).epsilon(1e-9));
+        }
+
+        // the surface given back as the metal angle of the row, not designed, with
+        // the same slip: the same work
+        {
+            auto direct = pb;
+            direct.rows[0].design.reset();
+            direct.rows[0].metal_angle = k;
+            const auto res_d = yams::api::solve(direct);
+            REQUIRE(res_d.status == yams::api::Status::Converged);
+            const auto &gd = *res_d.solver_case.gi->g;
+            for (size_t j = 0; j < nj; j++)
+                CHECK(gd(i_te, j).H - gd(i_le - 1, j).H == doctest::Approx(work[j]).epsilon(1e-3));
+        }
+
         // the same case again, now in DIRECT mode
         yams::curvature_solver(sc);
         REQUIRE(sc.converged);

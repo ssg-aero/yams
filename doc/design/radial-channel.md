@@ -425,7 +425,9 @@ double effective_blade_count(const BladeRow &row);
   la rangée comme le mode direct l'ajoute. Avec Wiesner, σ dépend de κ₂ : les deux
   sont trouvés ensemble (point fixe), et σ(l) est ensuite figé dans
   `BladeInfo::slip`. La rangée est en mode direct dans `Result::solver_case`,
-  l'angle métal sur la grille (`GridPoint::k`).
+  l'angle métal sur la grille (`GridPoint::k`) et en surface κ(m, l) dans
+  `Result::metal_angles` (`metal_angle_surface` : linéaire le long de chaque ligne
+  de courant puis entre elles), à redonner comme `BladeRow::metal_angle`.
   - Roue de test, ψ = 0,7 au moyeu, incompressible : écoulement à −37,5° au moyeu ;
     aube à −21,0° pour σ = 0,85 donné, −18,2° avec Wiesner à 12 aubes, −23,9° avec
     12 splitters de demi-longueur. Le cas relancé en direct refait le travail à

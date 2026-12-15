@@ -170,7 +170,7 @@ namespace yams::api
         /// (effective_blade_count). 1, the default: as a full blade.
         double splitter_length{1.};
         /// The row is designed (Design) and metal_angle is not read: solve gives the
-        /// metal angle, on the grid (Result::solver_case, GridPoint::k).
+        /// metal angle (Result::metal_angles).
         std::optional<Design> design;
     };
 
@@ -545,6 +545,13 @@ namespace yams::api
         std::vector<double> residual_mean;
         std::vector<RowStations> rows;
         SolverCase<double> solver_case;     ///< solved case: solver_case.gi->g(i, j), i station, j stream line
+        /// The metal angle of each blade row, k(m, l) as BladeRow::metal_angle (rad, m
+        /// in [0, 1] from leading to trailing edge, l in [0, 1] from hub to shroud):
+        /// the given one, or for a designed row (BladeRow::design) the one that makes
+        /// the design's flow with the row's slip (design_to_direct), to give back as
+        /// the metal_angle of a row without design. Empty for a designed row whose
+        /// run did not converge.
+        std::vector<std::function<double(double m, double l)>> metal_angles;
         /// What makes a result less accurate without making it wrong, one sentence
         /// each, to show as they are; empty for none. The status does not change.
         /// - stations crossed under Options::warn_crossing_cos without the meridional
@@ -1886,7 +1893,8 @@ namespace yams::api
      * Slip::centrifugal_only on a row that is not clearly centrifugal.
      *
      * The metal angles are on the grid (GridPoint::k of solver_case.gi->g, between
-     * the row's edge stations), following the stream lines.
+     * the row's edge stations) and BladeInfo::k is their surface k(m, l)
+     * (metal_angle_surface; Result::metal_angles after solve).
      *
      * @param pb the problem the case was made from (make_case)
      * @param sc its case, solved (curvature_solver)
@@ -2271,6 +2279,8 @@ namespace yams::api
         // the designed rows' metal angles, from a converged flow
         if (finite && sc.converged && !sc.diverged && !sc.cancelled)
             design_to_direct(pb, sc);
+        for (const auto &bld : sc.bld_info_lst)
+            res.metal_angles.push_back(bld.mode == MeridionalBladeMode::DIRECT ? bld.k : nullptr);
         return res;
     }
 }
