@@ -430,6 +430,18 @@ double effective_blade_count(const BladeRow &row);
   degré 3, interpolée le long des lignes de courant puis entre elles ; à 0,17° des
   valeurs de la grille au plus sur la roue de test), à redonner comme
   `BladeRow::metal_angle`.
+  - **Précision de la surface — décision de Sébastien (2026-12-15) : suffisante pour
+    l'instant, on la laisse ainsi.** Elle ne repasse pas exactement par les angles
+    de la grille : les points de la grille ne sont pas sur un treillis régulier en
+    (m, l), et les deux rééchantillonnages (aux m moyens des stations, puis aux
+    hauteurs moyennes des lignes de courant) laissent un écart. Sur la roue de
+    test (11 lignes de courant, 34 stations dans la rangée) : 0,17° au plus
+    (3·10⁻³ rad), près du moyeu vers 18 % de la corde, là où la hauteur relative
+    des lignes de courant varie le plus ; le travail refait en direct avec la
+    surface est à 4·10⁻⁴ de celui de la conception. Non mesuré sur d'autres
+    machines ni avec d'autres maillages. Si cela ne suffit plus : une construction
+    qui passe par les points de la grille (par exemple des stations de la rangée
+    aux mêmes m sur toutes les lignes de courant), ou plus de lignes de courant.
   - Roue de test, ψ = 0,7 au moyeu, incompressible : écoulement à −37,5° au moyeu ;
     aube à −21,0° pour σ = 0,85 donné, −18,2° avec Wiesner à 12 aubes, −23,9° avec
     12 splitters de demi-longueur. Le cas relancé en direct refait le travail à
