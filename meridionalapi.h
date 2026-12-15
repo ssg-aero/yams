@@ -68,12 +68,15 @@ namespace yams::api
         /// do no work. False: Wiesner on every row with r1 < r2 (warned over 0.9),
         /// make_case refusing the others.
         bool centrifugal_only{false};
-        /// Linear by default, as before the choice: with StanitzPrian or CaseyRobinson
-        /// the row is as loaded as without slip up to where the slip sets in (Turbo Blade Forge's
-        /// centrifugal template at its design point, compressible, has points at the
-        /// Vm floor at the hub in the bend without slip and with StanitzPrian, none
-        /// with Linear).
-        SlipDistribution distribution{SlipDistribution::Linear};
+        /// How the slip sets in along the row: by default near the trailing edge,
+        /// over the last blade pitch (CaseyRobinson; StanitzPrian gives about the
+        /// same). The row is then as loaded as without slip up to there: Turbo Blade
+        /// Forge's centrifugal template at its design point, compressible, has points
+        /// at the Vm floor at the hub in the middle of the row (Status::FlowReversal)
+        /// without slip and with these two, none with Linear, which takes the slip
+        /// from the leading edge and unloads the whole row (the default before
+        /// 2026-12-15).
+        SlipDistribution distribution{SlipDistribution::CaseyRobinson};
     };
 
     /// Above this r1 / r2, Wiesner's slip is outside the impellers it was fitted on:

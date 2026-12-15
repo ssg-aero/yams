@@ -1904,14 +1904,34 @@ TEST_CASE("meridionalapi.slip")
 TEST_CASE("meridionalapi.slip_compressible_design_point")
 {
     // At the design point, compressible, the impeller without slip ends with points
-    // at the Vm floor in the bend, at the hub (FlowReversal). With Wiesner's slip it
-    // works less and converges, Vu2 = sigma U2 + Vm2 tan(kappa2) at the trailing edge.
+    // at the Vm floor in the bend, at the hub (FlowReversal). With Wiesner's slip
+    // taken from the leading edge (Linear) it works less all along and converges,
+    // Vu2 = sigma U2 + Vm2 tan(kappa2) at the trailing edge. With the slip setting in
+    // near the trailing edge (the default), the row is as loaded as without slip up
+    // to there and the hub's floor points remain, in the middle of the row.
     auto pb = yams::tests::centrifugal_problem();
     pb.rows[0].rpm = 80000.;
     pb.inlet.vm_mean = 85.;
     pb.options.compressible = true;
     REQUIRE(yams::api::solve(pb).status == yams::api::Status::FlowReversal);
     pb.rows[0].slip = yams::api::Slip{};
+    {
+        const auto late = yams::api::solve(pb);
+        CHECK(late.status == yams::api::Status::FlowReversal);
+        REQUIRE(late.floor_regions.size() == 1);
+        const auto &region = late.floor_regions[0];
+        CHECK(region.j_last == 0);
+        CHECK(region.i_first > late.rows[0].i_le);
+        CHECK(region.i_last < late.rows[0].i_te);
+        CHECK(late.floor_points < 12); // 9
+        // the trailing edge's slip all the same
+        const auto &gl = *late.solver_case.gi->g;
+        const size_t j = gl.nCols() / 2, i = late.rows[0].i_te;
+        auto rms_l = [&gl](size_t k) { return std::sqrt(0.5 * (gl(k, 0).y * gl(k, 0).y + gl(k, gl.nCols() - 1).y * gl(k, gl.nCols() - 1).y)); };
+        const double sigma = yams::api::wiesner_slip(std::abs(gl(i, j).k), 12., rms_l(late.rows[0].i_le), rms_l(i));
+        CHECK(gl(i, j).Vu == doctest::Approx(sigma * 80000. * std::numbers::pi / 30. * gl(i, j).y + gl(i, j).Vm * std::tan(gl(i, j).k)).epsilon(1e-4));
+    }
+    pb.rows[0].slip = yams::api::Slip{.distribution = yams::api::SlipDistribution::Linear};
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Converged);
     const auto &g = *res.solver_case.gi->g;
@@ -2490,14 +2510,19 @@ TEST_CASE("meridionalapi.trailing_edge_on_the_outlet")
     CHECK(g(ni - 1, 0).x == doctest::Approx(0.035));
     CHECK(g(ni - 1, nj - 1).x == doctest::Approx(0.030));
 
-    // With Wiesner's slip it converges; the flow leaves the impeller as with the
-    // casings prolonged (Vu within 1 % at mid span: 299.1 against 300.6 m/s)
+    // With Wiesner's slip taken from the leading edge it converges; the flow leaves
+    // the impeller as with the casings prolonged (Vu within 1 % at mid span: 299.1
+    // against 300.6 m/s). (With the default distribution, the slip near the trailing
+    // edge, the hub has floor points in the middle of the row, FlowReversal, as
+    // slip_compressible_design_point.)
     pb.rows[0].slip = yams::api::Slip{};
+    CHECK(yams::api::solve(pb).status == yams::api::Status::FlowReversal);
+    pb.rows[0].slip = yams::api::Slip{.distribution = yams::api::SlipDistribution::Linear};
     const auto res = yams::api::solve(pb);
     REQUIRE(res.status == yams::api::Status::Converged);
     CHECK(res.mass_flow_error < 1e-3);
     auto pp = yams::tests::centrifugal_problem();
-    pp.rows[0].slip = yams::api::Slip{};
+    pp.rows[0].slip = yams::api::Slip{.distribution = yams::api::SlipDistribution::Linear};
     const auto prolonged = yams::api::solve(pp);
     REQUIRE(prolonged.status == yams::api::Status::Converged);
     const auto &gp = *prolonged.solver_case.gi->g;

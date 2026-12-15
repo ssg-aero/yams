@@ -418,7 +418,7 @@ double effective_blade_count(const BladeRow &row);
 
 - **Répartition du glissement le long de la rangée (`Slip::distribution`,
   2026-12-15) :** l'écart d'angle dû au glissement était ajouté linéairement du BA
-  au BF (`Linear`, resté le défaut). `StanitzPrian` suit Stanitz et Prian (NACA TN
+  au BF (`Linear`). `StanitzPrian` suit Stanitz et Prian (NACA TN
   2421, 1951, éq. 11 à 13) : l'écoulement suit l'aube jusqu'au rayon r_x,
   ln(r_x / r₂) = −0,71 Δθ sin α (Δθ la largeur angulaire du canal entre aubes, α la
   pente de la surface de courant), puis s'en écarte selon une parabole jusqu'à la
@@ -458,8 +458,10 @@ double effective_blade_count(const BladeRow &row);
     glissement jusqu'à x. Sur le gabarit centrifuge au point nominal en
     compressible, les points au plancher de Vm au moyeu dans le coude, présents
     sans glissement et absents avec `Linear`, reviennent avec `StanitzPrian`
-    (`FlowReversal`) : `Linear` déchargeait toute la roue. D'où le défaut laissé à
-    `Linear`, à trancher.
+    (`FlowReversal`) : `Linear` déchargeait toute la roue.
+  - **Décision de Sébastien (2026-12-15) : `CaseyRobinson` par défaut** dans l'API
+    (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
+    défaut au niveau du solveur.
 - **Rangée dessinée (`BladeRow::design`, 2026-12-15) :** à la place de l'angle
   métal, le coefficient de travail ψ(l) (Vu₂ = Vu₁ + ψ U₂, r·Vu linéaire le long de
   la ligne de courant) ou l'angle relatif de sortie β₂(l). `solve` trouve
