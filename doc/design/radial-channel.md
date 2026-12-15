@@ -802,6 +802,21 @@ Le bilan de Vm²/2 du moyeu au shroud, à 100 m/s, terme par terme le long des s
   - Un écart effectif au-dessus de Vm²/2 désigne la cause ci-dessus.
   - Dans une rangée, l'avertissement ne donne que Vm²/2 : la force d'aube entre dans
     le bilan.
+- `Result::floor_regions` donne les mêmes suites sous forme structurée
+  (`FloorRegion`). C'est la décision de Sébastien du 15 décembre : le statut reste
+  strict, et le Result dit où.
+  - Chaque suite donne ses stations et ses lignes de courant, ses points, les (z, r)
+    du premier et du dernier, sa rangée (ou aucune dans un conduit) et son endroit en
+    mots.
+  - Elle donne aussi la part du débit et celle de la section des tubes de courant
+    voisins de ses points, la plus grande sur ses stations. Sur ko_impeller_1 à
+    100 m/s, au coude, le dernier tube porte 10 % du débit et occupe jusqu'à 43 % de
+    la section.
+  - Elle donne enfin le Vm²/2 moyen et, dans un conduit, l'écart d'enthalpie effective
+    en travers de sa première station.
+  - L'avertissement est écrit à partir de `floor_regions`, ses quatre premières
+    suites : les deux ne peuvent pas diverger.
+  - `Result` n'est pas exposé en Python : pas de binding à changer.
 - Point ouvert : un modèle de mélange en envergure (Adkins et Smith, Gallimore)
   réduirait l'écart d'enthalpie en aval des roues. C'est lui, plutôt qu'un réglage du
   solveur, qui rendrait un tel retour calculable.

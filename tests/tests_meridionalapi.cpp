@@ -1397,6 +1397,49 @@ namespace
     }
 }
 
+namespace
+{
+    // Result::floor_regions against vm_floor: in the order of the stations, the
+    // points summing to floor_points, each in [i_first, i_last] x [j_first, j_last],
+    // the shares in ]0, 1], the effective spread in a duct only
+    void check_floor_regions(const yams::api::Result &res)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const auto &floor = res.solver_case.gi->vm_floor;
+        const size_t nj = g.nCols();
+        size_t n = 0, after = 0;
+        for (const auto &fr : res.floor_regions)
+        {
+            CAPTURE(fr.place);
+            CHECK(fr.i_first >= after);
+            CHECK(fr.i_first <= fr.i_last);
+            CHECK(fr.j_first <= fr.j_last);
+            CHECK(fr.j_last < nj);
+            size_t inside = 0;
+            for (size_t i = fr.i_first; i <= fr.i_last; i++)
+                for (size_t j = 0; j < nj; j++)
+                    if (floor[i * nj + j] == 1)
+                    {
+                        inside++;
+                        CHECK(j >= fr.j_first);
+                        CHECK(j <= fr.j_last);
+                    }
+            CHECK(inside == fr.points);
+            CHECK(fr.points > 0);
+            CHECK(fr.mass_share > 0.);
+            CHECK(fr.mass_share <= 1.);
+            CHECK(fr.area_share > 0.);
+            CHECK(fr.area_share <= 1.);
+            CHECK(fr.mean_kinetic > 0.);
+            CHECK(fr.effective_spread.has_value() == !fr.row.has_value());
+            CHECK(fr.place.starts_with(fr.row ? "in blade row " : "between "));
+            n += fr.points;
+            after = fr.i_last + 1;
+        }
+        CHECK(n == res.floor_points);
+    }
+}
+
 TEST_CASE("meridionalapi.flow_reversal")
 {
     // Enough mass flow for the work: a valid flow
@@ -1404,6 +1447,7 @@ TEST_CASE("meridionalapi.flow_reversal")
     CHECK(res.status == yams::api::Status::Converged);
     CHECK(res.floor_points == 0);
     CHECK(res.sonic_points == 0);
+    CHECK(res.floor_regions.empty());
 
     // Less: the stream lines settle, but stream tubes along the shroud
     // stagnate in the rotor and downstream of it (10 points at 50 m/s; 35 m/s,
@@ -1417,28 +1461,50 @@ TEST_CASE("meridionalapi.flow_reversal")
     const size_t nj = res.solver_case.gi->g->nCols();
     REQUIRE(floor.size() == res.solver_case.gi->g->size());
     CHECK(std::count(floor.begin(), floor.begin() + res.rows[0].i_le * nj, 1) == 0);
-    // a warning says where: in the rotor, along the shroud
+    // where: three runs of stations, in the rotor along the shroud, in the rotor
+    // along the hub towards its trailing edge, and after it along the hub
+    const auto &regions = res.floor_regions;
+    check_floor_regions(res);
+    REQUIRE(regions.size() == 3);
+    CHECK(regions[0].row == 0);
+    CHECK(regions[0].place == "in blade row Rotor 1");
+    CHECK(regions[0].j_first == nj - 1);
+    CHECK(regions[0].j_last == nj - 1);
+    CHECK(regions[1].row == 0);
+    CHECK(regions[1].j_first == 0);
+    CHECK(regions[1].j_last == 0);
+    CHECK(regions[1].i_first > regions[0].i_last);
+    CHECK(!regions[2].row);
+    CHECK(regions[2].place == "between the trailing edge of blade row Rotor 1 and the outlet station");
+    CHECK(regions[2].i_first == res.rows[0].i_te + 1);
+    CHECK(regions[2].i_last == regions[2].i_first);
+    CHECK(regions[2].j_last == 0);
+    // a floor point at the hub only: the first stream tube, a tenth of the mass flow
+    // (11 stream lines, each tube the same mass flow), more of the area (slower)
+    CHECK(regions[2].mass_share == doctest::Approx(0.1).epsilon(0.02));
+    CHECK(regions[2].area_share > regions[2].mass_share);
+    // after the rotor, the effective total enthalpy's spread: H's, 49 kJ/kg, less the
+    // swirl's int (Vu / r) d(r Vu), about 43 kJ/kg, over the mean Vm^2 / 2. None in
+    // the rotor, where the blade force enters the balance.
+    REQUIRE(regions[2].effective_spread);
+    CHECK(*regions[2].effective_spread == doctest::Approx(5878.).epsilon(0.01));
+    CHECK(regions[2].mean_kinetic == doctest::Approx(3010.).epsilon(0.01));
+    CHECK(*regions[2].effective_spread > regions[2].mean_kinetic);
+    CHECK(!regions[0].effective_spread);
+    CHECK(!regions[1].effective_spread);
+    // the warning says the same, from the same regions
     REQUIRE(!res.warnings.empty());
     const std::string where = res.warnings.back();
     CAPTURE(where);
     CHECK(where.starts_with(std::to_string(res.floor_points) + " points where the radial equilibrium gives no positive Vm"));
     CHECK(where.find("in blade row Rotor 1, stream line 10 (shroud), (z, r) = ") != std::string::npos);
-    CHECK(where.find("(across station 11: mean Vm^2 / 2 ") != std::string::npos);
-    // after the rotor, the effective total enthalpy's spread: H's, 49 kJ/kg, less the
-    // swirl's int (Vu / r) d(r Vu), about 43 kJ/kg (5878 J/kg), over the mean
-    // Vm^2 / 2 (3010 J/kg). Not in the rotor, where the blade force enters the balance.
-    const std::string after = "between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub), "
-                              "(z, r) = (1.55, 0.3713) (across station 31: effective total enthalpy spread, H - int (Vu / r) "
-                              "d(r Vu), ";
-    const auto at = where.find(after);
-    REQUIRE(at != std::string::npos);
-    size_t used = 0;
-    const double spread = std::stod(where.substr(at + after.size()), &used);
-    const std::string kinetic = " J/kg, mean Vm^2 / 2 ";
-    REQUIRE(where.compare(at + after.size() + used, kinetic.size(), kinetic) == 0);
-    const double mean_k = std::stod(where.substr(at + after.size() + used + kinetic.size()));
-    CHECK(spread == doctest::Approx(5878.).epsilon(0.01));
-    CHECK(mean_k == doctest::Approx(3010.).epsilon(0.01));
+    CHECK(where.find(std::format("between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub), "
+                                 "(z, r) = ({:.4g}, {:.4g}), {:.0f} % of the mass flow, {:.0f} % of the area (across station "
+                                 "{}: effective total enthalpy spread, H - int (Vu / r) d(r Vu), {:.0f} J/kg, mean Vm^2 / 2 "
+                                 "{:.0f} J/kg)",
+                                 regions[2].first[0], regions[2].first[1], 100. * regions[2].mass_share,
+                                 100. * regions[2].area_share, regions[2].i_first, *regions[2].effective_spread,
+                                 regions[2].mean_kinetic)) != std::string::npos);
     CHECK(where.find("effective") == where.rfind("effective")); // only after the rotor
 
     // Less still: along the hub too, towards the trailing edge, a run of its own
@@ -1448,11 +1514,16 @@ TEST_CASE("meridionalapi.flow_reversal")
     CAPTURE(res.warnings.back());
     CHECK(res.warnings.back().find("in blade row Rotor 1, stream line 10 (shroud)") != std::string::npos);
     CHECK(res.warnings.back().find("in blade row Rotor 1, stream line 0 (hub)") != std::string::npos);
+    check_floor_regions(res);
+    // the run along the hub in the rotor, towards its trailing edge
+    CHECK(std::ranges::any_of(res.floor_regions, [&res](const auto &fr)
+                              { return fr.row == 0 && fr.j_last == 0 && fr.i_last == res.rows[0].i_te; }));
 
     // NASA Rotor 37 at its design mass flow: no floor
     res = yams::api::solve(yams::tests::rotor37(150.));
     CHECK(res.status == yams::api::Status::Converged);
     CHECK(res.floor_points == 0);
+    CHECK(res.floor_regions.empty());
 }
 
 TEST_CASE("meridionalapi.choked_before_flow_reversal")
@@ -1474,6 +1545,7 @@ TEST_CASE("meridionalapi.choked_before_flow_reversal")
     REQUIRE(!res.warnings.empty());
     CAPTURE(res.warnings.back());
     CHECK(res.warnings.back().find("in blade row Rotor 1") != std::string::npos);
+    check_floor_regions(res);
 
     // the same channel at 35 m/s carries its mass flow: FlowReversal, the stream
     // tubes along the hub stagnating downstream of the rotor too (from 30 to
@@ -1485,6 +1557,7 @@ TEST_CASE("meridionalapi.choked_before_flow_reversal")
     CAPTURE(slow.warnings.back());
     CHECK(slow.warnings.back().find("between the trailing edge of blade row Rotor 1 and the outlet station, stream line 0 (hub)") !=
           std::string::npos);
+    check_floor_regions(slow);
 }
 
 TEST_CASE("meridionalapi.mass_flow")
