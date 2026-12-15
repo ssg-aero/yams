@@ -18,10 +18,15 @@
  * neighbouring edges' (or the inlet's, the outlet's). The stations keep their shapes
  * while the solver moves the stream lines along them (SolverCase::station_curves).
  *
+ * Blade rows are in DIRECT mode (BladeRow::metal_angle imposed), or designed
+ * (BladeRow::design: the work or the exit flow angle imposed, solve giving the metal
+ * angle that does it with the row's slip).
+ *
  * Limits:
- * - blade rows are in DIRECT mode (metal angle imposed, no deviation model).
+ * - no deviation model.
  */
 #include <curvaturesolver.h>
+#include <solvercasetools.h>
 #include <gas/gasModel.h>
 #include <gbs/bscurve.h>
 
@@ -91,6 +96,23 @@ namespace yams::api
         return std::clamp(sigma * (1. - x * x * x), 0., 1.);
     }
 
+    /// What a blade row is designed for (BladeRow::design), in place of its metal
+    /// angle: one of the two, against the relative span l in [0, 1] from hub to shroud.
+    /// The solver finds the flow that does it; once converged, solve gives the metal
+    /// angle that makes that flow in DIRECT mode with the row's slip (design_to_direct),
+    /// the row being then in DIRECT mode in Result::solver_case.
+    struct Design
+    {
+        /// Work coefficient psi(l) of a rotor: Vu2 = Vu1 + psi U2, U2 = omega r2 at the
+        /// trailing edge, Vu growing linearly along the stream line through the row
+        /// (MeridionalBladeMode::DESIGN_PSI)
+        std::function<double(double)> work_coefficient;
+        /// Relative flow angle at the trailing edge, rad (yams' convention, as
+        /// BladeRow::metal_angle), reached linearly from the leading edge's
+        /// (MeridionalBladeMode::DESIGN_BETA_OUT)
+        std::function<double(double)> beta_out;
+    };
+
     /// Blade row: its edges at constant z, or along their meridional traces
     /// A computing station across the channel: the segment between its feet on the
     /// walls, or a curve.
@@ -147,6 +169,9 @@ namespace yams::api
         /// splitter counts for that share of a blade in the slip model's blade count
         /// (effective_blade_count). 1, the default: as a full blade.
         double splitter_length{1.};
+        /// The row is designed (Design) and metal_angle is not read: solve gives the
+        /// metal angle, on the grid (Result::solver_case, GridPoint::k).
+        std::optional<Design> design;
     };
 
     /// The blade count of a row for its slip model: Z = blade_count + splitter_count
@@ -1384,7 +1409,14 @@ namespace yams::api
         std::vector<size_t> edge_hard;
         for (const auto &row : pb.rows)
         {
-            if (!row.metal_angle)
+            if (row.design)
+            {
+                if (bool(row.design->work_coefficient) == bool(row.design->beta_out))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s design takes one of work_coefficient and beta_out");
+                if (row.design->work_coefficient && row.rpm == 0.)
+                    throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: no work coefficient, give its design's beta_out");
+            }
+            else if (!row.metal_angle)
                 throw std::invalid_argument("yams: blade row " + row.name + " has no metal angle");
             for (bool te : {false, true})
             {
@@ -1607,8 +1639,21 @@ namespace yams::api
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
             effective_blade_count(row); // splitter_length checked, whatever the slip
-            b.mode = MeridionalBladeMode::DIRECT;
-            b.k = row.metal_angle;
+            if (!row.design)
+            {
+                b.mode = MeridionalBladeMode::DIRECT;
+                b.k = row.metal_angle;
+            }
+            else if (row.design->work_coefficient)
+            {
+                b.mode = MeridionalBladeMode::DESIGN_PSI;
+                b.psi = row.design->work_coefficient;
+            }
+            else
+            {
+                b.mode = MeridionalBladeMode::DESIGN_BETA_OUT;
+                b.beta_out = row.design->beta_out;
+            }
             if (row.slip)
             {
                 if (row.slip->factor)
@@ -1635,7 +1680,9 @@ namespace yams::api
                                                     "): Wiesner's slip is a model of centrifugal impellers, give the slip factor "
                                                     "instead, or Slip::centrifugal_only for no slip there");
                     // not clearly centrifugal with centrifugal_only: no slip (solve warns)
-                    if (wiesner)
+                    // (a designed row has no metal angle yet: design_to_direct sets its
+                    // slip factor from the angle it finds)
+                    if (wiesner && !row.design)
                         b.slip = [k = row.metal_angle, z, r1, r2](double l)
                         { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
                 }
@@ -1822,6 +1869,76 @@ namespace yams::api
         const size_t nj = g.nCols();
         auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
         return rms(rows[row].i_le) / rms(rows[row].i_te);
+    }
+
+    /**
+     * @brief The designed rows of a solved case (BladeRow::design) set in DIRECT mode,
+     * with the metal angle that makes the design's flow with the row's slip
+     * (switch_to_direct): tan(k2) = tan(beta2) + (1 - sigma) U2 / Vm2 at the trailing
+     * edge, the slip's angle taken off linearly along the row as DIRECT adds it.
+     *
+     * With Wiesner's slip, sigma depends on the metal angle it gives: both are found
+     * together on each stream line (fixed point), with the row's effective blade
+     * count and its radius ratio (the root mean squares of its edges' radii at the
+     * walls, as make_case), and the row's slip factor (BladeInfo::slip) is then that
+     * sigma against the relative span, held: another run of the case in DIRECT mode
+     * gives the design's flow again. As in DIRECT mode, no slip with
+     * Slip::centrifugal_only on a row that is not clearly centrifugal.
+     *
+     * The metal angles are on the grid (GridPoint::k of solver_case.gi->g, between
+     * the row's edge stations), following the stream lines.
+     *
+     * @param pb the problem the case was made from (make_case)
+     * @param sc its case, solved (curvature_solver)
+     */
+    inline void design_to_direct(const Problem &pb, SolverCase<double> &sc)
+    {
+        const auto &g = *sc.gi->g;
+        const size_t nj = g.nCols();
+        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        for (size_t r = 0; r < pb.rows.size() && r < sc.bld_info_lst.size(); r++)
+        {
+            const auto &row = pb.rows[r];
+            auto &bld = sc.bld_info_lst[r];
+            if (!row.design || bld.mode == MeridionalBladeMode::DIRECT || !row.slip || row.slip->factor)
+                continue;
+            const double ratio = rms(bld.i1) / rms(bld.i2);
+            const bool wiesner = row.slip->centrifugal_only ? ratio > 0. && ratio <= wiesner_ratio_warning : ratio > 0. && ratio < 1.;
+            if (!wiesner)
+                continue;
+            const double z = effective_blade_count(row);
+            std::vector<double> l(nj), sigma(nj);
+            for (size_t j = 0; j < nj; j++)
+            {
+                const auto &te = g(bld.i2, j);
+                l[j] = te.l / g(bld.i2, nj - 1).l;
+                // sigma and k2 together: sigma changes little with k2 (as the square
+                // root of its cosine), a fixed point converges in a few steps
+                double k2 = te.bet;
+                for (int it = 0; it < 100; it++)
+                {
+                    sigma[j] = wiesner_slip(std::abs(k2), z, ratio, 1.);
+                    const double k2_new = te.Vm > 0. ? std::atan(std::tan(te.bet) + (1. - sigma[j]) * te.y * te.omg / te.Vm) : te.bet;
+                    const bool done = std::abs(k2_new - k2) < 1e-13;
+                    k2 = k2_new;
+                    if (done)
+                        break;
+                }
+                sigma[j] = wiesner_slip(std::abs(k2), z, ratio, 1.);
+            }
+            // linear between the stream lines
+            bld.slip = [l, sigma](double x)
+            {
+                if (x <= l.front())
+                    return sigma.front();
+                if (x >= l.back())
+                    return sigma.back();
+                const size_t k = std::ranges::upper_bound(l, x) - l.begin();
+                const double t = (x - l[k - 1]) / (l[k] - l[k - 1]);
+                return (1. - t) * sigma[k - 1] + t * sigma[k];
+            };
+        }
+        switch_to_direct(sc);
     }
 
     /// The fraction of a station's area averaged Vm below which Vm counts as slow
@@ -2151,6 +2268,9 @@ namespace yams::api
                                                                  : Status::Converged;
         else
             res.status = Status::NotConverged;
+        // the designed rows' metal angles, from a converged flow
+        if (finite && sc.converged && !sc.diverged && !sc.cancelled)
+            design_to_direct(pb, sc);
         return res;
     }
 }

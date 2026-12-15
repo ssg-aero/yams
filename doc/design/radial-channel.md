@@ -416,6 +416,20 @@ double effective_blade_count(const BladeRow &row);
   L_SB / L_FB). `splitter_length` vaut 1 par défaut (le splitter compte comme une
   aube, le comportement d'avant) ; hors de ]0, 1], `make_case` refuse.
 
+- **Rangée dessinée (`BladeRow::design`, 2026-12-15) :** à la place de l'angle
+  métal, le coefficient de travail ψ(l) (Vu₂ = Vu₁ + ψ U₂, r·Vu linéaire le long de
+  la ligne de courant) ou l'angle relatif de sortie β₂(l). `solve` trouve
+  l'écoulement puis, une fois convergé, l'angle métal qui le donne en mode direct
+  avec le glissement de la rangée (`design_to_direct`, `switch_to_direct`) :
+  tan κ₂ = tan β₂ + (1 − σ) U₂ / Vm₂ au BF, l'écart retiré linéairement le long de
+  la rangée comme le mode direct l'ajoute. Avec Wiesner, σ dépend de κ₂ : les deux
+  sont trouvés ensemble (point fixe), et σ(l) est ensuite figé dans
+  `BladeInfo::slip`. La rangée est en mode direct dans `Result::solver_case`,
+  l'angle métal sur la grille (`GridPoint::k`).
+  - Roue de test, ψ = 0,7 au moyeu, incompressible : écoulement à −37,5° au moyeu ;
+    aube à −21,0° pour σ = 0,85 donné, −18,2° avec Wiesner à 12 aubes, −23,9° avec
+    12 splitters de demi-longueur. Le cas relancé en direct refait le travail à
+    2·10⁻⁴ près.
 - **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ = |`metal_angle(1, l)`| l'angle métal au
   BF mesuré depuis la direction méridienne, Z le nombre d'aubes effectif.
   - Correction du rapport des rayons : si r₁/r₂ > ε = exp(−8,16 cos κ₂ / Z), alors
