@@ -439,6 +439,8 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm); // <- lag from previous
             }
+            compute_gas_properties(solver_case,i); // needed for span grad
+            eval_span_grad(solver_case,i);
             integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
         }
         else
@@ -450,6 +452,8 @@ namespace yams
                 auto bet_in  = g(i1, j).bet;
                 g(i, j).bet = bet_in *(1.-m_rel_loc) + bet_out(l_rel) * m_rel_loc;
             }
+            compute_gas_properties(solver_case,i); // needed for span grad
+            eval_span_grad(solver_case,i);
             integrate_RK2_vm_sheet(vmi, i, gi, eq_bet, integrate);
             for (auto j = 0; j < nj; j++)
             {
@@ -512,9 +516,16 @@ namespace yams
             for (auto j = 0; j < nj; j++)
             {
                 auto m_rel_loc = (g(i, j).m - g(i1, j).m) / (g(i2, j   ).m - g(i1, j).m);
-                auto l_rel     = (g(i, j).l - g(i , 0).l) / (g(i , nj-1).l - g(i , 0).l);
-                auto phi_out =f_psi(l_rel);
-                g(i, j).Vu = g(i1, j).Vu + m_rel_loc * phi_out * g(i, j).y * g(i, j).omg;
+                // Vu2 = Vu1 + psi U2 at the trailing edge, r Vu linear along the stream
+                // line in between: the work grows evenly through the row at every
+                // height. (Vu1 + m psi omega r, the local radius, is the same on an
+                // axial row; on a centrifugal one it loads the shroud long before the
+                // hub, whose stream tube stagnates in the inducer.)
+                const auto &le = g(i1, j), &te = g(i2, j);
+                auto l_rel_te  = (te.l - g(i2, 0).l) / (g(i2, nj-1).l - g(i2, 0).l);
+                auto rVu_te = te.y * (le.Vu + f_psi(l_rel_te) * te.y * te.omg);
+                auto rVu = le.y * le.Vu + m_rel_loc * (rVu_te - le.y * le.Vu);
+                g(i, j).Vu = g(i, j).y > 0. ? rVu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
             }
             compute_gas_properties(solver_case,i);// needed for span grad
