@@ -191,3 +191,52 @@ TEST_CASE("correlations.rotor37_given_deviation")
             }
         }
 }
+// The correlation's deviation on sections that are not a compressor's: a stator
+// in Rotor 37's channel with a metal angle linear along the row.
+TEST_CASE("correlations.deviation_camber_sign")
+{
+    const auto deg = std::numbers::pi / 180.;
+    // the flow's angle less the metal's at the trailing edge, at mid span (deg)
+    auto run = [deg](double k1, double k2)
+    {
+        auto pb = yams::tests::rotor37();
+        auto &row = pb.rows.front();
+        row.rpm = 0.;
+        row.metal_angle = [=](double m, double) { return (k1 + (k2 - k1) * m) * deg; };
+        auto sc = yams::api::make_case(pb);
+        sc.bld_info_lst.front().compute_dev = true;
+        yams::curvature_solver(sc);
+        REQUIRE(sc.converged);
+        const auto &bld = sc.bld_info_lst.front();
+        const auto &g = *sc.gi->g;
+        const size_t j = g.nCols() / 2;
+        // the solver's relation (the deviation is the correlation's for the flow
+        // of the last iteration: 0.07 deg from the one applied)
+        const double l = g(bld.i2, j).l / g(bld.i2, g.nCols() - 1).l;
+        CHECK(g(bld.i2, j).bet - g(bld.i2, j).k == doctest::Approx(yams::deviation_sign(g(bld.i1, j).k, g(bld.i2, j).k) * bld.dev(l)).epsilon(2e-2));
+        return (g(bld.i2, j).bet - g(bld.i2, j).k) / deg;
+    };
+    // No jump across no camber: -7.49 deg on both sides (the channel accelerates,
+    // Vm2 / Vm1 = 1.7, and Aungier's term takes 7 deg off). It was of opposite signs,
+    // the solver's sign changing with the camber's and the correlation's not.
+    const double d_plus = run(15.00000001, 15.), d_minus = run(15., 15.00000001);
+    CHECK(d_plus == doctest::Approx(d_minus).epsilon(1e-5));
+    CHECK(d_plus < -5.);
+    // either camber, and their mirrors: the opposite deviation
+    for (auto [k1, k2] : {std::pair{10., 20.}, std::pair{20., 10.}})
+    {
+        CAPTURE(k1);
+        const double d = run(k1, k2);
+        CHECK(run(-k1, -k2) == doctest::Approx(-d).epsilon(1e-6));
+        // the angle turns one way with the camber: -9.9 deg at 10 to 20 deg (the
+        // blade asks for more swirl, the flow gives less), -5.2 deg at 20 to 10 deg
+        CHECK(d < 0.);
+    }
+    CHECK(run(10., 20.) < run(20., 10.) - 2.);
+    // no stagger (the angles were lost: sgn(0) = 0), 40 deg of camber: -0.94 deg
+    {
+        const double d = run(20., -20.);
+        CHECK(std::abs(d) > 0.3);
+        CHECK(std::abs(d) < 3.);
+    }
+}

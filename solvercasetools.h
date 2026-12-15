@@ -102,8 +102,12 @@ namespace yams
      * (metal_angle_surface): the blade stays where it is when the stream lines move
      * in another run.
      * Not accounted for: the deviation of the correlation (BladeInfo::compute_dev,
-     * which the solver computes from the metal angles), and the 80 deg cap of the
-     * DIRECT mode's slip angle.
+     * which the solver computes from the metal angles, in DIRECT mode only: a run of
+     * the switched case adds it), and the 80 deg cap of the DIRECT mode's slip angle.
+     * A given deviation that is negative (more turning than the blade) and larger
+     * than the flow's own turning has no metal angle consistent with its sign
+     * (deviation_sign changes with the camber it gives): the positive sign is kept,
+     * and a run of the switched case is then off by twice that deviation.
      *
      * @tparam T
      * @param solver_case a solved case

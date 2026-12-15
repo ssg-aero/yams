@@ -462,6 +462,28 @@ double effective_blade_count(const BladeRow &row);
   - **Décision de Sébastien (2026-12-15) : `CaseyRobinson` par défaut** dans l'API
     (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
     défaut au niveau du solveur.
+- **Revue indépendante de la branche (2026-12-15), corrections :**
+  - corrélation de déviation : son signe suivait la cambrure côté solveur mais le
+    calage côté corrélation ; faux pour une section à cambrure opposée au calage,
+    et saut de signe à cambrure nulle (−7,5° d'un côté, +7,5° de l'autre sur un
+    stator d'essai). `apply_blade_info` rend maintenant `dev` avec le signe qui
+    garde l'angle de la corrélation. Calage nul : les angles n'étaient plus pris
+    en compte (`sgn(0) = 0`). La corrélation n'est plus évaluée sur une rangée en
+    mode conception (pas encore d'angle métal).
+  - aller-retour conception → direct contrôlé dans toute la rangée
+    (`design.round_trip_in_row`) : 0,10° en dessin par angle de sortie ; en dessin
+    par coefficient de travail, travail à 2,4·10⁻⁴ près mais jusqu'à 2,6° dans la
+    rangée près du moyeu. La surface est à 0,17° des angles du dessin ; c'est la
+    loi r·Vu linéaire qui charge le moyeu très tôt (angle de +72° au moyeu à
+    −21° à mi-hauteur vers 40 % de la rangée), si bien qu'un déplacement des
+    lignes de courant de 1 % de la hauteur change l'angle lu de 1,5°. **Loi de
+    charge à revoir avant un dessin réel** (répartition de r·Vu le long de m
+    donnée par l'utilisateur, par exemple).
+  - restent ouverts : pente dδ/di de Lieblein évaluée à l'angle d'entrée réel
+    (Aungier : à vérifier) ; plafond de 80° non inversé en conception ; liaisons
+    Python sans `slip_flow`, `slip_distribution`, `slip_pitch`,
+    `incidence_pitch` ; pas d'aller-retour vérifié en compressible (le dessin du
+    gabarit y finit en `FlowReversal`).
 - **Modèle de glissement de Qiu (`Slip::model = SlipModel::Qiu`, 2026-12-15) :**
   Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 041018, 2011 ; l'article est
   dans `refs/`), éq. 8 à 10, termes radial et de courbure de l'aube (`qiu_slip`) :

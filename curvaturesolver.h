@@ -341,23 +341,6 @@ namespace yams
         integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
     }
 
-    /// The sign a deviation (BladeInfo::dev, positive: less turning) is added to the
-    /// metal angle with, on a stream line of metal angles k1 at the leading edge and
-    /// k2 at the trailing edge: that of k1 - k2, the flow leaving between the blade's
-    /// outlet direction and its inlet one (a compressor's |beta2| is over |k2|, a
-    /// turbine's under). Without camber (under 1e-9 rad), the sign of k2, as for a
-    /// compressor; 1 for an uncambered blade along the meridional direction.
-    template <typename T>
-    T deviation_sign(T k1, T k2)
-    {
-        const T camber = k1 - k2, tol = 1e-9;
-        if (camber > tol)
-            return 1;
-        if (camber < -tol)
-            return -1;
-        return k2 < 0 ? -1 : 1;
-    }
-
     /// Stanitz and Prian's constant (NACA TN 2421, 1951, eq. 13): the flow is taken as
     /// perfectly guided by the blades up to the radius r_x, ln(r_x / r_2) = -0.71
     /// dtheta sin(alpha), dtheta the angular width of the passage between blades and

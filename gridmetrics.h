@@ -371,7 +371,8 @@ namespace yams
                 }
             }
             // compute effective deviation
-            if(bld_info.compute_dev && correlation)
+            // (in DIRECT mode only: a designed row has no metal angle yet)
+            if(bld_info.compute_dev && correlation && bld_info.mode == MeridionalBladeMode::DIRECT)
             {
                 auto i1 = bld_info.i1;
                 auto i2 = bld_info.i2;
@@ -382,7 +383,8 @@ namespace yams
                     auto k1 = g(i1, j).k * deg;
                     auto k2 = g(i2, j).k * deg;
                     auto gam = bld_info.gauge ? bld_info.gauge(v_) : 0.5 * (k1 + k2);
-                    auto sng = gbs::sgn(gam);
+                    // (not sgn: a blade without stagger would lose its angles)
+                    const T sng = gam < 0 ? -1 : 1;
                     k1 *= sng;
                     k2 *= sng;
                     gam*= sng;
@@ -398,9 +400,13 @@ namespace yams
                     auto Vm2 = g(i2, j).Vm;
                     auto Ksh = bld_info.Ksh;
                     v[j] = v_;
-                    // how much less than the blade the flow is turned (BladeInfo::dev):
-                    // the solver gives it its sign (deviation_sign)
-                    dev[j] = dev_cmp_ax(b1, k1, sig, th, gam, a, c, tb, Vm1, Vm2, Ksh) / deg;
+                    // The correlation's deviation adds to the trailing edge's angle
+                    // counted with the stagger: beta2 = k2 + sng d. The solver adds
+                    // deviation_sign(k1, k2) dev (BladeInfo::dev, positive for less
+                    // turning): the same for a camber of the stagger's sign, a
+                    // compressor's section; for the other sign and across no camber,
+                    // dev takes the sign that keeps the correlation's angle.
+                    dev[j] = sng * deviation_sign(g(i1, j).k, g(i2, j).k) * dev_cmp_ax(b1, k1, sig, th, gam, a, c, tb, Vm1, Vm2, Ksh) / deg;
                 }
                 gbs::BSCfunction<T> f_dev = gbs::interpolate(dev, v, 1);
                 bld_info.dev = f_dev;
