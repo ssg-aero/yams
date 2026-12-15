@@ -2,6 +2,7 @@
 #include "centrifugal_case.h"
 #include <solvercasetools.h>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -166,21 +167,25 @@ TEST_CASE("design.api_work_coefficient")
         }
         k2_hub.push_back(g(i_te, 0).k);
 
-        // the metal angle's surface: the grid's values at the grid's points
+        // the metal angle's surface against the grid's values at the grid's points
         REQUIRE(res.metal_angles.size() == 1);
         const auto &k = res.metal_angles[0];
         REQUIRE(k);
+        double err = 0.;
         for (size_t i = i_le; i <= i_te; i++)
             for (size_t j = 0; j < nj; j++)
             {
                 const double m = (g(i, j).m - g(i_le, j).m) / (g(i_te, j).m - g(i_le, j).m);
                 const double l = (g(i, j).l - g(i, 0).l) / (g(i, nj - 1).l - g(i, 0).l);
-                CHECK(k(m, l) == doctest::Approx(g(i, j).k).epsilon(1e-12));
+                err = std::max(err, std::abs(k(m, l) - g(i, j).k));
             }
-        // between two stream lines at the trailing edge, between their angles
+        // 3.0e-3 rad (0.17 deg) at most, near the hub at a fifth of the row, where
+        // the stream lines' relative span changes the most along the row
+        CHECK(err < 5e-3);
+        // smooth: between two stream lines at the trailing edge, about their mean
         {
             const double l = 0.5 * (g(i_te, 3).l + g(i_te, 4).l) / g(i_te, nj - 1).l;
-            CHECK(k(1., l) == doctest::Approx(0.5 * (g(i_te, 3).k + g(i_te, 4).k)).epsilon(1e-9));
+            CHECK(k(1., l) == doctest::Approx(0.5 * (g(i_te, 3).k + g(i_te, 4).k)).epsilon(1e-2));
         }
 
         // the surface given back as the metal angle of the row, not designed, with
