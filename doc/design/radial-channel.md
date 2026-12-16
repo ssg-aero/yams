@@ -383,356 +383,89 @@ en fin de struct.
   - Le refus d'une station qui sort du canal suit la même logique. Avant, il parlait
     toujours d'un bord trop penché, même sans rangée.
 
-### 2.8 Glissement en sortie de rangée (aube équivalente)
+### 2.8 Glissement, incidence et déviation : des modèles en plugin
 
-En mode DIRECT, β de sortie = angle métal : sur une roue centrifuge, le travail est
-surestimé de 10 à 20 %, et un critère « travail d'Euler cohérent avec l'angle de
-sortie » serait vrai par construction. Le glissement entre donc dans le périmètre.
+**Décision de Sébastien (2026-12-16) : yams ne porte plus de modèle d'aube.**
+Les modèles de glissement, la façon dont le glissement s'installe le long de
+la rangée, le mélange d'incidence après le bord d'attaque et la corrélation de
+déviation sont optionnels et viennent d'un plugin privé, une bibliothèque
+partagée chargée à l'exécution. Leur note de conception est partie avec eux.
 
-```cpp
-/// The slip at a row's trailing edge: Vu2 = sigma U2 + Vm2 tan(kappa2)
-struct Slip
-{
-    /// sigma(l) in [0, 1], l in [0, 1] from hub to shroud; when not given,
-    /// Wiesner's model (wiesner_slip), for centrifugal impellers only
-    std::function<double(double)> factor;
-};
-double wiesner_slip(double kappa2, double z, double r1, double r2);
-struct BladeRow
-{
-    ...                              // the fields of today, unchanged
-    std::optional<Slip> slip;        ///< none: the flow leaves at the metal angle
-    /// Splitter blades of the row (equivalent blade): they count in the slip
-    /// model's blade count (effective_blade_count)
-    size_t splitter_count{};
-    /// The splitters' meridional length over the full blades', in ]0, 1]
-    double splitter_length{1.};
-};
-double effective_blade_count(const BladeRow &row);
-```
+**Ce qui reste dans yams** :
 
-- **Z effectif :** Z = `blade_count` + `splitter_count` × `splitter_length`, un
-  splitter comptant pour la part de sa longueur (Aungier, 2000 : z = z_FB + z_SB
-  L_SB / L_FB). `splitter_length` vaut 1 par défaut (le splitter compte comme une
-  aube, le comportement d'avant) ; hors de ]0, 1], `make_case` refuse.
+- le mécanisme du glissement en mode DIRECT : Vu2 = σ U2 + Vm2 tan(κ2), avec
+  σ donné (`Slip::factor`, `BladeInfo::slip`) ou fourni par un modèle, l'angle
+  de glissement réparti le long de la rangée (`slip_weight`), le Vm2 tenu sur
+  l'itération (`SolverCase::slip_vm`) ;
+- la répartition linéaire depuis le bord d'attaque (`"linear"`) ;
+- la déviation donnée (`BladeInfo::dev`) et son signe (`deviation_sign`) ;
+- l'aube équivalente des splitters (§ 6) : le nombre d'aubes transmis aux
+  modèles (`effective_blade_count`) ;
+- l'inversion conception → direct (`design_to_direct`, `switch_to_direct`),
+  quel que soit le modèle ;
+- la limite r1/r2 = 0,9 d'une rangée « nettement centrifuge »
+  (`centrifugal_ratio_limit`, `Slip::centrifugal_only`).
 
-- **Répartition du glissement le long de la rangée (`Slip::distribution`,
-  2026-12-15) :** l'écart d'angle dû au glissement était ajouté linéairement du BA
-  au BF (`Linear`). `StanitzPrian` suit Stanitz et Prian (NACA TN
-  2421, 1951, éq. 11 à 13) : l'écoulement suit l'aube jusqu'au rayon r_x,
-  ln(r_x / r₂) = −0,71 Δθ sin α (Δθ la largeur angulaire du canal entre aubes, α la
-  pente de la surface de courant), puis s'en écarte selon une parabole jusqu'à la
-  valeur du facteur de glissement au BF. Dans yams (`slip_weight`) :
-  - le point x est celui où ∫ dm / r jusqu'au BF vaut 0,71 Δθ : c'est leur éq. 13
-    sur une surface de pente constante, et cela reste défini sur un cylindre (les
-    derniers 0,71 pas de la longueur de la rangée) — extension de yams, eux ne
-    traitent que le radial et le mixte ;
-  - Δθ = 2π / (aubes + splitters), les splitters comptés entiers (ils sont là où
-    le glissement s'installe) ;
-  - la parabole porte sur l'écart d'angle (β − κ) en fonction de la longueur
-    méridienne, sans pente en x ; eux la posent sur sin β en fonction du rayon, avec
-    la pente de l'aube en x : identique si sin κ est lui-même parabolique sur ce
-    tronçon ;
-  - 12 aubes, radial : les derniers 31 % du rayon ; 24 aubes : 17 %.
-  - `CaseyRobinson` suit Casey et Robinson (*Radial Flow Turbocompressors*, 2021,
-    § 15.7.1), les facteurs de mélange de leur code throughflow d'après Traupel et
-    Wilkinson : la déviation ne s'installe que sur le dernier pas d'aube de
-    longueur méridienne (le pas au rayon du BF), la moitié de la rangée au plus.
-    Ils donnent le facteur d'entrée, (1 − x)³ sur un pas depuis le BA (éq. 15.41
-    et 15.42), et « une approche similaire » pour la sortie : yams en prend le
-    miroir, x³. Ils mélangent la vitesse tangentielle, yams l'écart d'angle.
-  - Comparaison sur le gabarit centrifuge (12 aubes, 80 000 tr/min, 85 m/s), à
-    mi-hauteur, r·Vu à mi-rangée rapporté à celui du BF :
+**L'interface (`blademodels.h`)** est en C : des fonctions de `double`, aucun
+type C++ ne traverse la frontière de la bibliothèque. Un plugin exporte
+`yams_blade_models_plugin()`, qui rend une table (`yams_blade_models`,
+version `YAMS_BLADE_MODELS_ABI`) de quatre sortes de modèles nommés :
 
-    | Cas | `Linear` | `StanitzPrian` | `CaseyRobinson` |
-    |---|---|---|---|
-    | incompressible | 0,250, convergé | 0,329, convergé | 0,329, convergé |
-    | compressible | 0,218, convergé | 0,331, 9 points au plancher | 0,331, 9 points |
-    | compressible, non prolongé | 0,130, convergé | 0,230, 15 points | 0,230, 15 points |
+| Sorte | Fonction | Donnée |
+|---|---|---|
+| glissement | `sigma(const yams_slip_input *)` | envergure, φ2, κ2 et sa pente, pente de la ligne de courant, rayons, nombres d'aubes, sens de rotation, épaisseur au bord de fuite |
+| répartition du glissement | `weight(m, r, n, i, pitch)` | la ligne de courant dans la rangée, le pas angulaire au bord de fuite |
+| mélange d'incidence | `weight(m, r, n, i, pitch)` | idem, le pas au bord d'attaque |
+| déviation | `deviation(const yams_deviation_input *)` | la section de grille, angles en degrés |
 
-    Travail au BF identique à 10⁻⁴ près entre les trois. Les points au plancher
-    sont tous sur la ligne de moyeu, au milieu de la roue (stations 19 à 27 d'une
-    rangée 11 à 44) : là où les deux répartitions non linéaires laissent
-    l'écoulement suivre l'aube, elles donnent la même chose.
-  - Effet : même sortie (σ, travail), mais la roue est aussi chargée que sans
-    glissement jusqu'à x. Sur le gabarit centrifuge au point nominal en
-    compressible, les points au plancher de Vm au moyeu dans le coude, présents
-    sans glissement et absents avec `Linear`, reviennent avec `StanitzPrian`
-    (`FlowReversal`) : `Linear` déchargeait toute la roue.
-  - **Décision de Sébastien (2026-12-15) : `CaseyRobinson` par défaut** dans l'API
-    (`Slip::distribution`). `BladeInfo::slip_distribution` reste `Linear` par
-    défaut au niveau du solveur.
-- **Revue indépendante de la branche (2026-12-15), corrections :**
-  - corrélation de déviation : son signe suivait la cambrure côté solveur mais le
-    calage côté corrélation ; faux pour une section à cambrure opposée au calage,
-    et saut de signe à cambrure nulle (−7,5° d'un côté, +7,5° de l'autre sur un
-    stator d'essai). `apply_blade_info` rend maintenant `dev` avec le signe qui
-    garde l'angle de la corrélation. Calage nul : les angles n'étaient plus pris
-    en compte (`sgn(0) = 0`). La corrélation n'est plus évaluée sur une rangée en
-    mode conception (pas encore d'angle métal).
-  - aller-retour conception → direct contrôlé dans toute la rangée
-    (`design.round_trip_in_row`) : 0,10° en dessin par angle de sortie ; en dessin
-    par coefficient de travail, travail à 2,4·10⁻⁴ près mais jusqu'à 2,6° dans la
-    rangée près du moyeu. La surface est à 0,17° des angles du dessin ; c'est la
-    loi r·Vu linéaire qui charge le moyeu très tôt (angle de +72° au moyeu à
-    −21° à mi-hauteur vers 40 % de la rangée), si bien qu'un déplacement des
-    lignes de courant de 1 % de la hauteur change l'angle lu de 1,5°. **Loi de
-    charge à revoir avant un dessin réel** (répartition de r·Vu le long de m
-    donnée par l'utilisateur, par exemple).
-  - pente dδ/di de Lieblein : vérifiée dans Aungier (Axial-Flow Compressors,
-    éq. 6-76 et 6-77, d'après NASA SP-36). C'est la pente *au point de
-    référence*, (∂δ/∂i)\*, et la déviation est linéaire en incidence : β1 y est
-    l'angle d'entrée de l'incidence de référence, non l'angle réel. Corrigé
-    dans `dev_cmp_ax` (écart de quelques centièmes de degré aux incidences
-    usuelles). Les autres formules du chapitre 6 codées (6-10 à 6-15, 6-19 à
-    6-22, 6-24, 6-25, terme 10 (1 − Wm2/Wm1)) sont conformes. Non codés : la
-    pente m des cambrures en arc de cercle (6-23, seule la NACA 65 est
-    utilisée), Howell modifié (6-26) pour les aubes directrices d'entrée, et
-    leur absence d'effet d'incidence.
-  - restent ouverts : plafond de 80° non inversé en conception ; pas d'aller-retour vérifié en compressible (le dessin du
-    gabarit y finit en `FlowReversal`).
-- **Modèle de glissement de Qiu (`Slip::model = SlipModel::Qiu`, 2026-12-15) :**
-  Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 041018, 2011 ; l'article est
-  dans `refs/`), éq. 8 à 10, termes radial et de courbure de l'aube (`qiu_slip`) :
-  σ = 1 − F π cos b sin γ / Z − F s₂ φ₂ / (4 cos b) · dβ/dm,
-  F = 1 − 2 sin(π/Z) sin(π/Z + b) cos b sin γ − t₂ / (s₂ cos b),
-  b la flèche arrière au BF, Z le nombre d'aubes en sortie (aubes + splitters,
-  quelle que soit leur longueur), s₂ le pas, t₂ l'épaisseur au BF
-  (`Slip::trailing_edge_thickness`), φ₂ = Vm₂/U₂, dβ/dm la pente de l'angle d'aube
-  au BF (négative si la flèche arrière croît vers le BF : σ monte, d'autant plus
-  que le débit est fort). Wiesner reste le défaut.
-  - **Le facteur 2 de F :** l'éq. 6 du corps de l'article ne l'a pas, l'annexe qui
-    la démontre l'a (la corde entre deux BF vaut 2 R₂ sin(π/Z)). Avec lui et une
-    même épaisseur (t₂/s₂ = 0,09, non donnée par l'article) on retrouve les deux
-    valeurs publiées pour les rotors d'Eckardt à 20 aubes : 0,86 (rotor O, radial)
-    et 0,72 (rotor A, 30° de flèche) ; sans lui, 0,78 pour le rotor A. Von
-    Backström (2019, tableau 8) et la première version de ce code suivaient
-    l'éq. 6 ; relevé par la revue indépendante du 2026-12-15. La flèche entre dans
-    F en positif (figure de l'annexe), alors que l'angle d'aube de l'article est
-    négatif en flèche arrière.
-  - **Laissés de côté :** le terme de variation de largeur de veine (éq. 10c, mis
-    à zéro dans toutes les validations de l'article). Le domaine r₁/r₂ < F
-    (éq. 13) n'est pas contrôlé.
-  - **Direct :** σ par ligne de courant, réévalué à chaque itération avec le Vm du
-    BF (`BladeInfo::slip_flow`, `slip_factor`), la pente de l'angle métal prise
-    entre l'avant-dernière station et le BF. Gabarit centrifuge (12 aubes minces,
-    flèche arrière qui diminue vers le BF), incompressible : σ = 0,834 / 0,818 /
-    0,807 (moyeu / mi-hauteur / carter) à 85 m/s et 0,830 / 0,810 / 0,795 à
-    110 m/s, contre 0,837 pour Wiesner ; travail à mi-hauteur 104 800 J/kg contre
-    108 000 à 85 m/s.
-  - **Conception :** la pente de l'angle métal au BF est alors celle que donne
-    l'inversion en retirant l'angle de glissement. Avec le glissement installé sur
-    le dernier pas (`CaseyRobinson`, `StanitzPrian`) elle est grande et σ a
-    plusieurs solutions, différentes d'une ligne de courant à l'autre (0,37 à 0,91
-    sur le gabarit) : **`make_case` refuse une rangée dessinée avec Qiu si la
-    répartition n'est pas `Linear`**. Avec `Linear` : σ = 0,908 / 0,913 / 0,969,
-    trouvé par bissection (`design_to_direct`), et l'angle rendu redonne le
-    travail à 3·10⁻³ près en direct. Ces σ restent plus hauts qu'en direct sur
-    l'aube du gabarit : la pente vient du dessin (r·Vu linéaire), pas d'une aube
-    réelle. Wiesner est à préférer en conception.
-- **Mélange de l'incidence (`Options::incidence_blending`, 2026-12-15) :** en mode
-  direct, l'écoulement prenait l'angle métal dès la première station après le BA,
-  toute l'incidence étant tournée là quel que soit l'espacement des stations. Avec
-  l'option (fausse par défaut), l'incidence (β − κ au BA) reste dans l'angle de
-  l'écoulement avec le poids (1 − x)³, x la distance méridienne depuis le BA
-  rapportée à un pas d'aube au BA (2π r₁ / Z), la moitié de la rangée au plus
-  (`incidence_weight`, `BladeInfo::incidence_pitch` ; Casey et Robinson, § 15.7.1,
-  éq. 15.41 et 15.42 ; eux mélangent la vitesse tangentielle, yams l'angle).
-  - Rotor 37 à 150 m/s (5 à 17° d'incidence) : 116 itérations au lieu de 118, le
-    travail à 4·10⁻⁴ près, 3,3° des 9,5° d'incidence encore là à la première
-    station à mi-hauteur. Rotor 37 à 227 m/s, gabarit centrifuge incompressible et
-    compressible (85 et 60 m/s) : même statut, travail à 10⁻³ près, itérations
-    égales ou 1 à 4 de moins.
-- **Rangée dessinée (`BladeRow::design`, 2026-12-15) :** à la place de l'angle
-  métal, le coefficient de travail ψ(l) (Vu₂ = Vu₁ + ψ U₂, r·Vu linéaire le long de
-  la ligne de courant) ou l'angle relatif de sortie β₂(l). `solve` trouve
-  l'écoulement puis, une fois convergé, l'angle métal qui le donne en mode direct
-  avec le glissement de la rangée (`design_to_direct`, `switch_to_direct`) :
-  tan κ₂ = tan β₂ + (1 − σ) U₂ / Vm₂ au BF, l'écart retiré linéairement le long de
-  la rangée comme le mode direct l'ajoute. Avec Wiesner, σ dépend de κ₂ : les deux
-  sont trouvés ensemble (point fixe), et σ(l) est ensuite figé dans
-  `BladeInfo::slip`. La rangée est en mode direct dans `Result::solver_case`,
-  l'angle métal sur la grille (`GridPoint::k`) et en surface κ(m, l) dans
-  `Result::metal_angles` (`metal_angle_surface` : une surface B-spline de gbs, de
-  degré 3, interpolée le long des lignes de courant puis entre elles ; à 0,17° des
-  valeurs de la grille au plus sur la roue de test), à redonner comme
-  `BladeRow::metal_angle`.
-  - **Précision de la surface — décision de Sébastien (2026-12-15) : suffisante pour
-    l'instant, on la laisse ainsi.** Elle ne repasse pas exactement par les angles
-    de la grille : les points de la grille ne sont pas sur un treillis régulier en
-    (m, l), et les deux rééchantillonnages (aux m moyens des stations, puis aux
-    hauteurs moyennes des lignes de courant) laissent un écart. Sur la roue de
-    test (11 lignes de courant, 34 stations dans la rangée) : 0,17° au plus
-    (3·10⁻³ rad), près du moyeu vers 18 % de la corde, là où la hauteur relative
-    des lignes de courant varie le plus ; le travail refait en direct avec la
-    surface est à 4·10⁻⁴ de celui de la conception. Non mesuré sur d'autres
-    machines ni avec d'autres maillages. Si cela ne suffit plus : une construction
-    qui passe par les points de la grille (par exemple des stations de la rangée
-    aux mêmes m sur toutes les lignes de courant), ou plus de lignes de courant.
-  - Roue de test, ψ = 0,7 au moyeu, incompressible : écoulement à −37,5° au moyeu ;
-    aube à −21,0° pour σ = 0,85 donné, −18,2° avec Wiesner à 12 aubes, −23,9° avec
-    12 splitters de demi-longueur. Le cas relancé en direct refait le travail à
-    2·10⁻⁴ près.
-- **Wiesner :** σ = 1 − √(cos κ₂) / Z^0,7, κ₂ = |`metal_angle(1, l)`| l'angle métal au
-  BF mesuré depuis la direction méridienne, Z le nombre d'aubes effectif.
-  - Correction du rapport des rayons : si r₁/r₂ > ε = exp(−8,16 cos κ₂ / Z), alors
-    σ = σ_W·[1 − ((r₁/r₂ − ε)/(1 − ε))³].
-  - **Un seul r₁/r₂ par rangée**, comme chez Wiesner : r₁ et r₂ sont les rayons
-    moyens quadratiques des bords, √((r_moyeu² + r_carter²)/2), pris aux pieds des
-    stations du BA et du BF, fixes pendant le calcul. Par ligne de courant, r₁/r₂
-    serait grand au carter : la correction y ferait chuter σ (0,826 contre 0,837 sur
-    le cas centrifuge), une variation en hauteur que le modèle ne décrit pas.
-  - **Domaine : roues centrifuges, 0 < r₁ < r₂.** Sinon, la correction donne σ = 0
-    (rangée axiale, r₁ = r₂) ou σ < 0 (centripète), le travail dû à U perdu ou
-    inversé. `make_case` **refuse** donc Wiesner sur une telle rangée
-    (`invalid_argument`, « not centrifugal »). Il ne retombe pas sur σ_W sans
-    correction : sur une rangée axiale, le glissement relève de la déviation (`dev`),
-    et un σ_W silencieux (≈ 0,85 à Z = 12) y serait faux. Un facteur donné reste
-    possible sur toute rangée.
-  - Avec `Slip::centrifugal_only` (pour un appelant qui passe le même glissement à
-    toutes ses rangées), une rangée non centrifuge n'a pas de glissement au lieu d'un
-    refus, et `solve` l'avertit dans `Result::warnings`. `api::row_radius_ratio(pb,
-    row)` donne le r₁/r₂ que prend Wiesner.
-  - **Près de r₁/r₂ = 1,** une rangée à peine centrifuge est acceptée, mais la
-    correction y fait tomber σ vers 0 (σ ≈ 0,25 pour Z = 12, κ₂ = 30°, r₁/r₂ = 0,95) :
-    c'est hors de la base expérimentale du modèle. Au-delà de r₁/r₂ = 0,9
-    (`wiesner_ratio_warning`), `solve` ajoute un avertissement à `Result::warnings`,
-    qui conseille un facteur donné.
-  - Pour r₁ < r₂ et ε < r₁/r₂, le terme (r₁/r₂ − ε)/(1 − ε) est dans ]0, 1[, même
-    quand ε → 1 (κ₂ → 90°). σ est de plus borné à [0, 1].
-  - Un facteur donné hors de [0, 1] (vérifié en 21 points de l) est refusé.
-- **Application.** Le glissement est un écart d'angle au BF, réparti dans la rangée
-  de 0 au BA à 1 au BF, comme la déviation de `BladeInfo::dev`.
-  - Au BF : tan β₂ = tan κ₂ − (1 − σ)·U₂/Vm₂, d'où Vu₂ = σU₂ + Vm₂ tan κ₂.
-  - Dans la rangée : β = κ + w·(β₂ − κ₂), où w est la fraction de m entre le BA et
-    le BF. La rampe change la répartition de la charge dans la roue, pas la sortie.
-  - Vm₂ est celui de l'itération précédente (retardé, comme la corrélation de
-    déviation existante), figé au début de chaque itération depuis
-    `fix/relaxation-stations` (#30, `SolverCase::slip_vm`) : c'est le même Vm, mais il
-    ne bouge plus pendant l'équilibrage du débit de la station du BF, qui faisait
-    diverger la relaxation. Vu₂ est exact à convergence.
-  - Une première forme, tan β = tan κ − w·(1 − σ)·ωr/Vm avec le Vm local, a été
-    écartée. Le terme en 1/Vm, grand en pied au milieu du coude (Vm ≈ 30 m/s), fait
-    osciller la solution : à σ = 0,85, le cas ne converge plus en 3000 itérations.
-    L'écart pris au BF convergeait en ~270 itérations, comme sans glissement (mesure
-    d'avant la relaxation de #30 ; aujourd'hui, avec les options par défaut, 137
-    itérations en compressible avec Wiesner, environ 150 en incompressible avec ou
-    sans glissement).
-  - **Plancher de Vm et plafond d'angle.** Seul Vm₂, au BF, entre dans β₂ : les
-    points au plancher de Vm au milieu du coude n'y jouent pas. β₂ est plafonné à 80°
-    (`cap_angle`, comme au BA). Le plafond ne tient que si Vm₂ < (1 − σ)·U₂/(tan 80° +
-    tan κ₂), soit ≈ 13 m/s sur le cas centrifuge ; Vu₂ y dépasse alors σU₂ +
-    Vm₂ tan κ₂. Sur les cas de test, il n'est jamais atteint (|β| ≤ 72°).
-  - Au point nominal en compressible, la roue sans glissement finit en
-    `FlowReversal` (§ 5 bis). Avec Wiesner, elle travaille moins, n'a plus de point
-    au plancher et converge (test).
-  - Dans le solveur, c'est `BladeInfo::slip(l)` → σ (une `std::function`, vide sans
-    glissement).
-  - **σ petit : le Vm des stations en aval du BF.** Sur la rangée à peine centrifuge
-    du test `wiesner_warning` (r₁/r₂ = 0,98, Z = 20, κ₂ = −20°), σ = 0,17 : Vu₂ ≈
-    Vm₂ tan κ₂, β ≈ −62° dans la rangée et le travail est presque nul. Le calcul
-    convergeait ou divergeait au hasard, à 0,5 % de débit près ou d'un nombre de
-    stations à l'autre (divergé à 39 et 47 stations, à −3, −2 et +5 % de débit, en
-    clang -O3, -O0, -ffp-contract=off, et sous Windows). Ce n'est pas le glissement
-    lui-même qui casse, mais la sécante de `compute_vm_distribution` sur les stations
-    25 et 26, juste en aval du BF : `eq_massflow` n'est pas une fonction pure de Vm
-    (chaque appel part de l'état que le précédent a laissé sur la station), et là, la
-    pente prise sur deux évaluations à 1/1024 m/s d'écart est du bruit, de signe et
-    de taille quelconques. Les pas partaient aux bornes (1e-3 et Vmi_max) et y
-    cyclaient pendant les 200 itérations : la station gardait une fraction de son
-    débit (32 kg/s sur 82 à l'itération 15), et le calcul divergeait quelques
-    itérations plus tard (Vm 200–340 m/s, Vu −540 m/s, β au plafond).
-    - Correction : une station que la sécante laisse non résolue est résolue de
-      nouveau depuis son premier Vm, en gardant un encadrement (le débit croît avec
-      Vm en subsonique) ; un pas de pente non positive ou hors de l'encadrement est
-      remplacé par le milieu, ou, avant que les deux bornes soient connues, par Vm
-      multiplié par le rapport des débits (dans un facteur 2). Une station que la
-      sécante résout garde ses pas au bit près.
-    - Mesure (41 stations par défaut, débit −5 à +5 % ; 31 à 51 stations) : avant,
-      8, 4 et 9 cas convergés sur 11 en débit selon le build, 8, 7 et 8 sur 11 en
-      stations ; après, les 22 convergent sur les trois builds, avec les mêmes
-      nombres d'itérations (317 à 330 en débit, 183 à 491 en stations).
-    - Les autres cas ne changent pas au bit près : sans glissement, σ donné, Wiesner
-      centrifuge (152 itérations en incompressible, 139 en compressible), gabarit de
-      tbf (474 en `Auto`, 261 en `ArcLength`, 257 sans les termes du gradient),
-      Rotor 37. Les exceptions sont les cas où la sécante échouait déjà : Rotor 37 à
-      vm 227 (`Choked` en 76 itérations, inchangé) en -O3 seulement, où l'écart reste
-      sous 5e-14 en relatif ; l'hélice à cône de moyeu avec les termes du gradient
-      méridien (meridional-gradient.md § 6), qui diverge plus tard (r0 = 0,07 à 51
-      stations : 596 à 2257 itérations selon le build au lieu de 280 ; r0 = 0,05 :
-      205 au lieu de 204). Le test `meridional_gradient_auto_rerun` passe donc à 61
-      stations, où la divergence ne dépend pas du build (234 itérations).
-    - Gains, là où la sécante échouait : la grille tbs `test_006` (sans aube)
-      converge, en 264 itérations à `tol_rel_mf` = 1e-7, et garde son débit (7e-7) ;
-      elle oscillait autour de 0,1, certaines stations portant jusqu'à dix fois le
-      débit d'entrée. Le canal et le rotor de base des tests Python convergent (193
-      itérations à `tol_rel_mf` = 1e-7 et 211 ; non convergés à 120 et 500 avant).
-    - **Point ouvert :** la correction se prémunit de la non-pureté d'`eq_massflow`
-      sans la supprimer. Sur `wiesner_warning`, la reprise est le chemin normal (3 à
-      15 stations par calcul). Une suite propre prendrait la pente de la sécante
-      depuis un même état restauré de la station (Vm, β retardé, propriétés du gaz),
-      pour que les deux évaluations ne diffèrent que par vmi.
-- **Pas de blocage :** l'API ne passe pas d'épaisseur. Un splitter de même cambrure
-  agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
-  équivalente) pourra venir plus tard par `BladeInfo::tb`.
+Un modèle de glissement déclare par ses drapeaux ce que `make_case` doit
+contrôler : `YAMS_SLIP_CENTRIFUGAL` (rangées r1 < r2 seulement),
+`YAMS_SLIP_ROTOR` (refusé sans rotation), `YAMS_SLIP_FLOW` (σ suit
+l'écoulement, évalué à chaque itération par ligne de courant),
+`YAMS_SLIP_TURNING` (σ prend la pente de l'angle métal : sur une rangée
+dessinée, répartition linéaire seulement). Un σ hors de [0, 1] ou non fini
+signale une rangée hors du domaine du modèle.
 
-#### Comparaison avec Aungier (Centrifugal Compressors, 2000, § 4.1 et 12.6)
+**Chargement** : `yams::blade_models::load(chemin)`, ou la variable
+d'environnement `YAMS_BLADE_MODELS` lue au premier accès ; un programme peut
+aussi enregistrer ses propres tables (`register_models`). Chaque programme
+qui inclut yams a son registre (yams est en en-têtes) : Turbo Blade Forge et
+le module Python chargent chacun le plugin. La bibliothèque n'est jamais
+déchargée.
 
-Lu pour le glissement. Codé ensuite comme modèle distinct,
-`SlipModel::Aungier` (`aungier_slip`) : la formule de base avec sin αC2, son
-rapport limite et son exposant ; Wiesner et la définition de σ du code restent
-inchangés.
+**Choix par nom** :
 
-- En direct, la pente est celle de la ligne de courant du calcul au bord de
-  fuite (`BladeInfo::slip_flow`, `aungier_slip_flow`) ; en conception, celle
-  de l'écoulement dessiné, σ étant ensuite figé par ligne de courant
-  (`design_to_direct`, point fixe comme pour Wiesner).
-- Mêmes garde-fous que Wiesner : rangée centrifuge seulement, avertissement
-  au-delà de r1/r2 = 0,9, `centrifugal_only`.
-- Sur le gabarit centrifuge (sortie radiale, 12 aubes, rapport de rayons sous
-  les deux limites) : σ = 0,8366 à 0,8367 contre 0,8366 pour Wiesner ;
-  aller-retour conception → direct à 2,4·10⁻⁴ sur le travail. Le gabarit ne
-  départage donc pas les deux modèles : il faudra une roue hélico-centrifuge
-  ou un grand rapport de rayons.
-- Non codé : le contrôle du rapport limite pour les splitters seuls.
-- Liaisons Python (`yams`) : `BladeInfo.slip`, `slip_flow`,
-  `slip_distribution`, `slip_pitch`, `incidence_pitch`, l'énumération
-  `SlipDistribution` et les modèles `wiesner_slip`, `aungier_slip`,
-  `qiu_slip`, `aungier_slip_flow`, `qiu_slip_flow`,
-  `effective_blade_count`. L'API `yams::api` (Problem, solve) n'est pas liée
-  en Python : les modèles s'y posent sur `BladeInfo`.
+- `Slip::model` : nom d'un modèle de glissement ; vide, celui par défaut du
+  plugin. Sans plugin, une rangée avec `Slip` sans `factor` est refusée par
+  `make_case`, le message disant de charger un plugin ou de donner σ.
+- `Slip::distribution` : `"linear"` ou un nom du plugin ; vide, celle par
+  défaut du plugin, ou `"linear"` sans plugin. **Conséquence : un même
+  problème avec `Slip::factor` et la répartition par défaut ne donne pas la
+  même charge dans la rangée avec et sans plugin** (la sortie est la même).
+  Donner `"linear"` pour un résultat indépendant du plugin.
+- `Options::incidence_blending` : vide (pas de mélange), un nom, ou
+  `"default"`.
+- `BladeInfo::compute_dev` : le modèle `BladeInfo::deviation_model`, ou celui
+  par défaut du plugin ; sans plugin, erreur.
+- Python : `yams.load_blade_models`, `yams.blade_models()`,
+  `yams.slip_factor`, `BladeInfo.set_slip_model`, `set_slip_distribution`,
+  `set_incidence_blending`, `set_deviation_model`.
 
-- **Formule de base (4-7)** : σ = 1 − √(sin β2) · sin αC2 / z^0.7, β2 compté
-  depuis la tangente et αC2 la pente de la ligne de courant sur l'axe.
-  `wiesner_slip` n'a pas le facteur sin αC2 : identique en sortie radiale,
-  glissement surestimé sur une roue hélico-centrifuge (sin αC2 < 1).
-- **Rapport de rayons limite (4-9)** : ε_lim = (σ − σ\*) / (1 − σ\*),
-  σ\* = sin(19° + 0,2 β2), donné comme plus proche de Busemann que
-  exp(−8,16 sin β2 / z) (Sheets, repris par Wiesner et par `wiesner_slip`).
-- **Correction au-delà (4-10)** : σ [1 − ((ε − ε_lim) / (1 − ε_lim))^√(β2/10)].
-  L'exposant vaut 3 (Wiesner) pour des aubes radiales, 2,45 à 30° de
-  couchage arrière. Pour 12 aubes à 30° : ε_lim 0,663 contre 0,555 ; σ à
-  ε = 0,7 de 0,833 contre 0,808, à ε = 0,8 de 0,744 contre 0,697. Sans écart
-  tant que ε < ε_lim de Wiesner (18 aubes à 30° : jusqu'à 0,675).
-- **Splitters (4-11)** : z = z_FB + z_SB · L_SB / L_FB, longueurs
-  méridiennes : c'est l'aube équivalente du § 6. Aungier demande en plus de
-  contrôler le rapport limite pour les splitters comme pour les aubes
-  complètes (splitter très court peu efficace) ; non fait ici.
-- **Définition de σ (4-5)** : I_B = σ (1 − λ φ2 cot β2) − U1 Cu1 / U2²,
-  soit Cu2 = σ · Cu2∞ : σ multiplie le Cu2 idéal. Le code suit la
-  définition en vitesse de glissement, Cu2 = Cu2∞ − (1 − σ) U2. Les deux ne
-  coïncident qu'à débit nul ou pour des aubes radiales ; à σ = 0,85,
-  φ2 = 0,3 et 30° de couchage, celle d'Aungier donne 0,124 U2 de vitesse de
-  glissement contre 0,15 U2 (2,6 % de U2 sur Cu2). Les σ d'Aungier ne sont
-  donc pas à comparer tels quels à ceux du code. λ est son facteur de
-  distorsion de sortie (blocage), sans équivalent dans le modèle de
-  glissement d'ici.
-- **Répartition le long de la roue** : Aungier n'en donne pas ; son calcul
-  moyeu-carter prend l'angle de l'aube puis l'aube-à-aube. Pour l'entrée
-  (12-40), l'angle passe de l'écoulement au bord d'attaque à celui de l'aube
-  sur les premiers 15 % de la longueur, en loi quadratique sur la
-  cotangente : proche du mélange d'incidence de Casey & Robinson (un pas
-  d'aube, loi cubique) retenu ici.
+**Tests** : `tests_blademodels` éprouve le registre et les accroches du
+solveur avec des modèles factices, sans plugin. Les cas qui demandent les
+vrais modèles (`YAMS_NEEDS_BLADE_MODELS`) sont sautés sans plugin ; CMake
+`-DYAMS_BLADE_MODELS_PLUGIN=<bibliothèque>` le donne à ctest. Les valeurs
+propres aux modèles sont testées dans le dépôt du plugin.
+
+**Limites** :
+
+- pas de déchargement ni de version par modèle : seule la version de
+  l'interface est contrôlée ;
+- le plugin et le programme doivent partager l'ABI C de la plateforme, rien
+  de plus (pas la même bibliothèque standard C++) ;
+- l'historique git de yams garde les modèles tels qu'ils y étaient (accepté) ;
+- Turbo Blade Forge utilise `Slip{.centrifugal_only = true}` : il lui faut
+  charger le plugin, sinon `make_case` refuse ses roues centrifuges.
 
 ## 3. Aube-à-aube (`streamtube.h`, `BladeToBladeCurvatureSolver`)
 

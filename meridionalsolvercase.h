@@ -1,4 +1,5 @@
 #pragma once
+#include "blademodels.h"
 #include <string>
 #include <datastorage.h>
 #include <curvaturemethod.h>
@@ -86,26 +87,11 @@ namespace yams
         DIRECT
     };
 
-    /// How a row's slip sets in along it (BladeInfo::slip_distribution, slip_weight):
-    /// the exit is the same, the loading inside the row is not.
-    enum class SlipDistribution
-    {
-        /// The slip's angle grows linearly from the leading edge
-        Linear,
-        /// The flow follows the blades up to where the integral of dm / r to the
-        /// trailing edge is 0.71 times the angular width of the passage there, then
-        /// leaves them along a parabola of the meridional length (Stanitz and Prian,
-        /// NACA TN 2421, 1951, eq. 12 and 13: ln(r_x / r_2) = -0.71 dtheta
-        /// sin(alpha)). On a radial impeller of 12 blades, the last 31 % of the
-        /// radius; of 24, the last 17 %.
-        StanitzPrian,
-        /// The deviation builds up over the last blade pitch of the row's meridional
-        /// length (the pitch at the trailing edge's radius), half of the row at most,
-        /// as the cube of the distance (Casey and Robinson, Radial Flow
-        /// Turbocompressors, 2021, 15.7.1: the blending factors of their throughflow
-        /// code, after Traupel and Wilkinson)
-        CaseyRobinson,
-    };
+    /// A weight along a blade row's stream line, as a blade models plugin gives it
+    /// (blademodels.h, yams_weight_model): weight(m, r, n, i, pitch), m and r the
+    /// meridional abscissas and radii of the n points from the leading edge to the
+    /// trailing edge, i the point, pitch the angular width of the passage.
+    using RowWeight = std::function<double(const double *, const double *, int, int, double)>;
 
     template <typename T>
     struct BladeInfo{
@@ -121,7 +107,7 @@ namespace yams
         /// mode: how much less than the blade the flow is turned (positive: less
         /// turning, negative: more), whatever the signs of the metal angles and of the
         /// rotation speed (deviation_sign). It grows linearly from the leading edge.
-        /// Set by the solver from Lieblein's correlation with compute_dev.
+        /// Set by the solver from a deviation model with compute_dev.
         std::function<T(T)> dev;
         std::function<T(T)> mu;
         MeridionalBladeMode mode = MeridionalBladeMode::DIRECT;
@@ -131,13 +117,19 @@ namespace yams
         std::function<T(T,T)> k;
         std::function<T(T,T)> tb;
         std::function<T(T,T)> eps;
-        /// (for compute_dev's correlation: the stagger against the relative span, in
+        /// (for compute_dev's deviation model: the stagger against the relative span, in
         /// degrees, where the other angles here are in rad; the mean of the edges'
         /// metal angles when not given)
         std::function<T(T)> gauge;
         std::function<T(T)> max_cam_pos;
         std::function<T(T)> max_thickness;
+        /// The deviation is computed by a model of a blade models plugin
+        /// (blademodels.h), in DIRECT mode: deviation_model, or the plugins' default
+        /// one when it is not given.
         bool compute_dev{false};
+        /// The deviation model of compute_dev: the deviation at the trailing edge
+        /// (deg) of a cascade section (yams::blade_models::deviation(name).deviation)
+        std::function<double(const yams_deviation_input *)> deviation_model;
         /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
         /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
         std::function<T(T)> slip;
@@ -146,19 +138,26 @@ namespace yams
         /// |U2| the trailing edge's flow coefficient (Vm2 held for the iteration,
         /// SolverCase::slip_vm), k2 the metal angle there (rad), dk/dm its slope
         /// along the stream line (rad/m), sin gamma = dr/dm there and r2 its radius
-        /// (slip_factor). Qiu's model, yams::api::qiu_slip.
+        /// (slip_factor). The slip models of a blade models plugin that follow the
+        /// flow (yams::api::make_case sets it from them).
         std::function<T(T, T, T, T, T, T)> slip_flow;
         bool has_slip() const { return bool(slip) || bool(slip_flow); }
-        /// How the slip sets in along the row (slip_weight)
-        SlipDistribution slip_distribution{SlipDistribution::Linear};
+        /// How the slip sets in along the row (slip_weight): the share of the
+        /// trailing edge's slip angle at each point, from a blade models plugin
+        /// (yams::blade_models::slip_distribution(name).weight). None, or without
+        /// slip_pitch: the slip angle grows linearly from the leading edge.
+        RowWeight slip_distribution;
         /// The angular width of the passage between blades at the trailing edge, rad
         /// (2 pi over the blades there, splitters included), for slip_distribution
-        /// StanitzPrian and CaseyRobinson (0: Linear)
         T slip_pitch{};
+        /// How the incidence fades after the leading edge, in DIRECT mode
+        /// (incidence_weight): the share of the leading edge's incidence left at
+        /// each point, from a blade models plugin
+        /// (yams::blade_models::incidence(name).weight). None: the flow takes the
+        /// metal angle from the first station after the leading edge.
+        RowWeight incidence_blending;
         /// The angular width of the passage between blades at the leading edge, rad
-        /// (2 pi over the blades there), in DIRECT mode: the incidence fades over
-        /// the first blade pitch of the row (incidence_weight). 0: the flow takes
-        /// the metal angle from the first station after the leading edge.
+        /// (2 pi over the blades there), for incidence_blending
         T incidence_pitch{};
     };
 

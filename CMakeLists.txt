@@ -166,7 +166,8 @@ target_include_directories(yams_api INTERFACE
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/yams>
 )
 target_compile_features(yams_api INTERFACE cxx_std_23)
-target_link_libraries(yams_api INTERFACE GBS::gbs)
+# (CMAKE_DL_LIBS: blademodels.h loads the blade models plugin)
+target_link_libraries(yams_api INTERFACE GBS::gbs ${CMAKE_DL_LIBS})
 
 # meridionalapi.h and the headers it includes, and no other: the VTK ones
 # (gridreader.h, plots.h, ...) and the experimental ones are not part of
@@ -174,7 +175,7 @@ target_link_libraries(yams_api INTERFACE GBS::gbs)
 # the consumer test of the conda-forge recipe compiles meridionalapi.h from the
 # installed headers only.
 set(YAMS_API_HEADERS
-    correlationscax.h
+    blademodels.h
     curvaturemethod.h
     curvaturesolver.h
     datastorage.h

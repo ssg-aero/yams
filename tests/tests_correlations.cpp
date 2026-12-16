@@ -1,94 +1,9 @@
 #include "yams_doctest.h"
-#include <correlationscax.h>
+#include "blade_models_case.h"
 #include "rotor37_case.h"
 #include <curvaturesolver.h>
 #include <cmath>
 #include <numbers>
-
-// Deviation correlations of axial compressor cascades (Lieblein, as given by Aungier).
-TEST_CASE("correlations.m10_naca65")
-{
-    // m = 0.17 - 0.0333 x + 0.333 x^2, x = beta1 / 100, beta1 in degrees
-    REQUIRE(yams::m10_naca65(0.) == doctest::Approx(0.17));
-    REQUIRE(yams::m10_naca65(50.) == doctest::Approx(0.17 - 0.0333 * 0.5 + 0.333 * 0.25));
-    REQUIRE(yams::m10_naca65(-50.) == doctest::Approx(0.17 + 0.0333 * 0.5 + 0.333 * 0.25));
-}
-
-// Slope of the reference deviation against the camber, NASA SP-36 eq. 269 and 280:
-// m = m_sigma=1 / sigma^b, b(beta1) of Fig. 164 (Aungier's fit).
-TEST_CASE("correlations.slope_param")
-{
-    auto b = [](double b1)
-    {
-        auto x = b1 / 100;
-        return 0.9625 - 0.17 * x - 0.85 * x * x * x;
-    };
-    // Fig. 164: b = 0.965 at 0 deg, 0.555 at 70 deg (chart reading)
-    REQUIRE(b(0.) == doctest::Approx(0.965).epsilon(0.01));
-    REQUIRE(b(70.) == doctest::Approx(0.555).epsilon(0.01));
-
-    for (auto b1 : {0., 30., 45., 70.})
-    {
-        auto m10 = yams::m10_naca65(b1);
-        // unit solidity: the chart value
-        REQUIRE(yams::slope_param(yams::m10_naca65, b1, 1.) == doctest::Approx(m10));
-        // the slope decreases with the solidity (it was multiplied by sigma^b)
-        REQUIRE(yams::slope_param(yams::m10_naca65, b1, 1.5) == doctest::Approx(m10 / std::pow(1.5, b(b1))));
-        REQUIRE(yams::slope_param(yams::m10_naca65, b1, 2.) < m10);
-        REQUIRE(yams::slope_param(yams::m10_naca65, b1, 0.5) > m10);
-    }
-}
-
-// The optimal incidence is the root of i_opt(b1) = b1 - k1; at that inlet angle and
-// with no change of the meridional velocity, the deviation is the reference one.
-TEST_CASE("correlations.dev_cmp_ax")
-{
-    const double sig = 1., th = 30., k1 = 50., c = 1., tb = 0.1;
-    const double g = k1 - th / 2, a = 0.5;
-    // the reference deviation is a few degrees (Lieblein, sigma = 1, beta1 near 50 deg,
-    // 30 deg of camber: 0.24 * 30 + 1.2 = 8.3 deg)
-    double b1_opt = 0.;
-    {
-        // bisection on i_opt(b1) - (b1 - k1), decreasing
-        double lo = 0., hi = 85.;
-        auto f = [&](double x) { return yams::i_opt_lieblein(th, x, sig, yams::Kti(tb, c), 1.) - (x - k1); };
-        REQUIRE(f(lo) > 0.);
-        REQUIRE(f(hi) < 0.);
-        for (int it = 0; it < 60; it++)
-        {
-            const double mid = 0.5 * (lo + hi);
-            (f(mid) > 0. ? lo : hi) = mid;
-        }
-        b1_opt = 0.5 * (lo + hi);
-    }
-    const double d_ref = yams::d_opt(sig, b1_opt, th, yams::Ktd(tb, c), 1., yams::m10_naca65);
-    CHECK(d_ref > 6.);
-    CHECK(d_ref < 11.);
-    CHECK(yams::dev_cmp_ax(b1_opt, k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref).epsilon(1e-6));
-    // more incidence, more deviation, by the slope d(delta)/di taken at the reference
-    // inlet angle (Aungier eq. 6-76 and 6-77): linear in the incidence, on both sides
-    const double slope = yams::d_d_opt_q_d_i(sig, b1_opt);
-    // eq. 6-76 at sigma = 1 and beta1 = 53 deg: (1 + 1.25) / exp(3.1)
-    CHECK(yams::d_d_opt_q_d_i(1., 53.) == doctest::Approx(2.25 / std::exp(3.1)).epsilon(1e-12));
-    CHECK(yams::dev_cmp_ax(b1_opt + 5., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref + 5. * slope).epsilon(1e-6));
-    CHECK(yams::dev_cmp_ax(b1_opt - 5., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref - 5. * slope).epsilon(1e-6));
-    CHECK(yams::dev_cmp_ax(b1_opt + 10., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref + 10. * slope).epsilon(1e-6));
-    // a meridional velocity that decreases through the row: 10 (1 - Vm2 / Vm1)
-    CHECK(yams::dev_cmp_ax(b1_opt, k1, sig, th, g, a, c, tb, 100., 90.) == doctest::Approx(d_ref + 1.).epsilon(1e-6));
-    // no meridional velocity yet (the solver's first call): no such term
-    CHECK(yams::dev_cmp_ax(b1_opt, k1, sig, th, g, a, c, tb, 0., 0.) == doctest::Approx(d_ref).epsilon(1e-6));
-    // a small inlet metal angle with a large camber: the optimal inlet angle is at
-    // the lower bound, the deviation is finite
-    for (double k1_ : {0., 0.5, 2., 10., 80.})
-        for (double th_ : {0., 10., 40., 60.})
-            for (double sig_ : {0.4, 1., 2.2})
-                for (double b1_ : {0., 20., 70., 85.})
-                {
-                    const double d = yams::dev_cmp_ax(b1_, k1_, sig_, th_, k1_ - th_ / 2, a, c, tb, 100., 100.);
-                    INFO(k1_, " ", th_, " ", sig_, " ", b1_, " ", d);
-                    CHECK(std::isfinite(d));
-                }
-}
 
 // NASA Rotor 37 with the deviation correlation: the flow leaves the row less turned
 // than the blade (a larger relative angle, in magnitude, than the metal's), and the
@@ -96,6 +11,7 @@ TEST_CASE("correlations.dev_cmp_ax")
 // angles of opposite signs).
 TEST_CASE("correlations.rotor37_deviation")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     auto run = [](bool deviation, bool mirrored)
     {
         auto pb = yams::tests::rotor37();
@@ -200,6 +116,7 @@ TEST_CASE("correlations.rotor37_given_deviation")
 // in Rotor 37's channel with a metal angle linear along the row.
 TEST_CASE("correlations.deviation_camber_sign")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     const auto deg = std::numbers::pi / 180.;
     // the flow's angle less the metal's at the trailing edge, at mid span (deg)
     auto run = [deg](double k1, double k2)

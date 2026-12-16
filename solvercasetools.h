@@ -101,7 +101,7 @@ namespace yams
      * The metal angle is on the grid (GridPoint::k) and BladeInfo::k is its surface
      * (metal_angle_surface): the blade stays where it is when the stream lines move
      * in another run.
-     * Not accounted for: the deviation of the correlation (BladeInfo::compute_dev,
+     * Not accounted for: the deviation of a model (BladeInfo::compute_dev,
      * which the solver computes from the metal angles, in DIRECT mode only: a run of
      * the switched case adds it), and the 80 deg cap of the DIRECT mode's slip angle.
      * A given deviation that is negative (more turning than the blade) and larger
@@ -164,7 +164,7 @@ namespace yams
                     {
                         auto &gp = g(i, j);
                         const T w = (gp.m - le.m) / (te.m - le.m);
-                        const T w_slip = slip_weight(g, i, i1, i2, int(j), bld_info.slip_pitch, bld_info.slip_distribution);
+                        const T w_slip = slip_weight(g, bld_info, i, int(j));
                         gp.k = gp.bet - w * s * dev(i) - w_slip * (bet2s - k2);
                     }
                 }

@@ -6,6 +6,10 @@ find_package(doctest REQUIRED)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/MsvcImportedOptions.cmake)
 
 option(YAMS_TESTS_PLOT "Open the interactive VTK plots of the C++ tests (blocks until each window is closed)" OFF)
+# The tests of the blade models (slip models, slip distributions, incidence
+# blending, deviation) need a blade models plugin, which yams does not carry
+# (blademodels.h): they are skipped without one.
+set(YAMS_BLADE_MODELS_PLUGIN "" CACHE FILEPATH "A blade models plugin (shared library) for the tests that need one; empty: they are skipped")
 
 if(MSVC)
     add_compile_options(/bigobj)
@@ -39,6 +43,7 @@ foreach(file_name ${SRC_LIST})
         TBB::tbb
         Eigen3::Eigen
         libIGES::iges
+        ${CMAKE_DL_LIBS}
     )
 
     target_compile_definitions(${exe_name} PRIVATE
@@ -61,6 +66,8 @@ foreach(file_name ${SRC_LIST})
 
     # not installed: the tests run from the build tree
     add_test(NAME ${exe_name} COMMAND ${exe_name} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    # (set even when empty: the tests do not depend on the caller's environment)
+    set_tests_properties(${exe_name} PROPERTIES ENVIRONMENT "YAMS_BLADE_MODELS=${YAMS_BLADE_MODELS_PLUGIN}")
 endforeach()
 
 # The MSVC options filter of cmake/MsvcImportedOptions.cmake, on any platform

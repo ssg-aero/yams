@@ -27,6 +27,7 @@ target_link_libraries(
         GBS::render
         Eigen3::Eigen
         libIGES::iges
+        ${CMAKE_DL_LIBS}
 )
 
 vtk_module_autoinit(

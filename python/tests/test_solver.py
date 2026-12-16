@@ -6,7 +6,7 @@ import pyams.yams as yams
 from pytest import approx
 import pytest
 import vtk
-from math import cos, pi, radians, sin
+from math import cos, isnan, pi, radians, sin
 plot_on = bool(os.environ.get("YAMS_TESTS_PLOT"))  # interactive VTK plots, off by default
 
 def config_solver(state, solver_case):
@@ -199,33 +199,59 @@ def test_solve_base_rotor(channel4,state, expected):
         yams.plot_residual(solver_case.log)
 
 
-def test_slip_models():
-    # Aungier, Centrifugal Compressors, eq. 4-7 to 4-10 worked by hand: 12 blades,
-    # 30 deg of backsweep, r1 / r2 = 0.7; under the limit, Wiesner's value
-    assert yams.aungier_slip(radians(30.), 12., 1., 0.7, 1.) == approx(0.8328315, rel=1e-6)
-    assert yams.aungier_slip(radians(30.), 12., 1., 0.5, 1.) == approx(yams.wiesner_slip(radians(30.), 12., 0.5, 1.))
-    assert yams.wiesner_slip(0., 12., 0.5, 1.) == approx(1. - 1. / 12.**0.7)
-    # Qiu, thin radial blades: F = cos(2 pi / Z)
-    assert yams.qiu_slip(0., 8., 1., 0.078, 0.186, 0.) == approx(1. - cos(pi / 4.) * pi / 8.)
-    assert yams.effective_blade_count(9, 9, 0.5) == 13.5
-    with pytest.raises(ValueError):
-        yams.wiesner_slip(0.5, 12., 0.05, 0.05)
-    # as BladeInfo.slip_flow takes them: (l, phi2, k2, dk_dm, sin_gamma, r2)
-    f = yams.aungier_slip_flow(12., 0.7, 1.)
-    assert f(0.5, 0.3, -radians(30.), 0., 1., 1.) == approx(0.8328315, rel=1e-6)
-    q = yams.qiu_slip_flow(8., 1000.)
-    assert q(0.5, 0.186, 0., 0., 1., 0.078) == approx(yams.qiu_slip(0., 8., 1., 0.078, 0.186, 0.))
+# The slip models, slip distributions, incidence blendings and deviation models come
+# from a blade models plugin (the YAMS_BLADE_MODELS environment variable, or
+# yams.load_blade_models): without one these tests are skipped.
+needs_blade_models = pytest.mark.skipif(not yams.blade_models()["plugins"], reason="no blade models plugin (YAMS_BLADE_MODELS)")
 
+
+def test_blade_models_registry():
+    models = yams.blade_models()
+    # yams' own distribution, whatever the plugins
+    assert "linear" in models["slip_distribution"]
+    with pytest.raises(ValueError):
+        yams.slip_factor("nobody", 0., 12., 0.5, 1.)
+    with pytest.raises(RuntimeError):
+        yams.load_blade_models("/nonexistent/blade_models.so")
     b = yams.BladeInfo()
     assert not b.has_slip()
-    assert b.slip_distribution == yams.SlipDistribution.Linear
-    b.slip_flow = f
-    b.slip_distribution = yams.SlipDistribution.CaseyRobinson
-    b.slip_pitch = 2 * pi / 12
-    b.incidence_pitch = 2 * pi / 12
+    b.set_slip_distribution("linear")
+    with pytest.raises(ValueError):
+        b.set_slip_distribution("nobody")
+    with pytest.raises(ValueError):
+        b.set_slip_model("nobody", 12., 0.5, 1.)
+    assert yams.effective_blade_count(9, 9, 0.5) == 13.5
+
+
+@needs_blade_models
+def test_slip_models():
+    models = yams.blade_models()
+    for name in ("wiesner", "aungier", "qiu"):
+        assert name in models["slip"]
+    # Aungier, Centrifugal Compressors, eq. 4-7 to 4-10 worked by hand: 12 blades,
+    # 30 deg of backsweep, r1 / r2 = 0.7; under the limit, Wiesner's value
+    assert yams.slip_factor("aungier", -radians(30.), 12., 0.7, 1.) == approx(0.8328315, rel=1e-6)
+    assert yams.slip_factor("aungier", -radians(30.), 12., 0.5, 1.) == approx(yams.slip_factor("wiesner", -radians(30.), 12., 0.5, 1.))
+    assert yams.slip_factor("wiesner", 0., 12., 0.5, 1.) == approx(1. - 1. / 12.**0.7)
+    # the default model
+    assert yams.slip_factor("", 0., 12., 0.5, 1.) == yams.slip_factor("wiesner", 0., 12., 0.5, 1.)
+    # Qiu, thin radial blades: F = cos(2 pi / Z)
+    assert yams.slip_factor("qiu", 0., 8., 0.03, 0.078, phi2=0.186) == approx(1. - cos(pi / 4.) * pi / 8.)
+    # outside a model's domain (not centrifugal): not a number
+    assert isnan(yams.slip_factor("wiesner", 0.5, 12., 0.05, 0.05))
+
+    # as BladeInfo.slip_flow takes them: (l, phi2, k2, dk_dm, sin_gamma, r2)
+    b = yams.BladeInfo()
+    b.omg = 1000.
+    b.set_slip_model("aungier", 12., 0.7, 1.)
     assert b.has_slip()
     assert b.slip_flow(0.5, 0.3, -radians(30.), 0., 1., 1.) == approx(0.8328315, rel=1e-6)
-    assert b.slip_distribution == yams.SlipDistribution.CaseyRobinson
+    b.set_slip_distribution("casey_robinson")
+    b.set_slip_distribution()
+    b.set_incidence_blending()
+    b.set_deviation_model("lieblein")
+    b.slip_pitch = 2 * pi / 12
+    b.incidence_pitch = 2 * pi / 12
     assert b.slip_pitch == approx(2 * pi / 12)
 
 

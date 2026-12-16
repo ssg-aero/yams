@@ -341,68 +341,36 @@ namespace yams
         integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
     }
 
-    /// Stanitz and Prian's constant (NACA TN 2421, 1951, eq. 13): the flow is taken as
-    /// perfectly guided by the blades up to the radius r_x, ln(r_x / r_2) = -0.71
-    /// dtheta sin(alpha), dtheta the angular width of the passage between blades and
-    /// alpha the stream surface's angle from the axis, averaged from r_x to the tip.
+    /// A plugin's weight (RowWeight) at station i of stream line j, in the row of
+    /// stations i1 to i2: the stream line's meridional abscissas and radii through
+    /// the row are handed over.
     template <typename T>
-    inline constexpr T stanitz_prian_constant = T(0.71);
+    T row_weight(const RowWeight &weight, const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    {
+        thread_local std::vector<double> m, r;
+        const int n = i2 - i1 + 1;
+        m.resize(n);
+        r.resize(n);
+        for (int k = 0; k < n; k++)
+        {
+            m[k] = g(i1 + k, j).m;
+            r[k] = g(i1 + k, j).y;
+        }
+        return T(weight(m.data(), r.data(), n, i - i1, double(pitch)));
+    }
 
     /// The share of a row's slip angle (BladeInfo::slip) at station i of stream line
-    /// j, in a row of stations i1 to i2 whose passage is `pitch` wide at the trailing
-    /// edge (rad, BladeInfo::slip_pitch).
-    ///
-    /// StanitzPrian (NACA TN 2421, 1951): none where the flow is guided by the
-    /// blades, up to the point x of the stream line where the integral of dm / r to
-    /// the trailing edge is 0.71 pitch (their eq. 13, ln(r_x / r_2) = -0.71 pitch
-    /// sin(alpha), for a stream surface of constant slope alpha; on a cylinder, the
-    /// last 0.71 pitch of the row's length); then a parabola of the meridional length
-    /// from x to the trailing edge, without slope at x (their eq. 12, a parabola of
-    /// the radius for sin(beta), which is one of the length on a surface of constant
-    /// slope). From the leading edge when x would be upstream of it (few blades, a
-    /// short row).
-    ///
-    /// CaseyRobinson (Radial Flow Turbocompressors, 2021, 15.7.1): none up to one
-    /// blade pitch of meridional length before the trailing edge, the pitch at the
-    /// trailing edge's radius (r2 pitch), and half of the row's length at most; then
-    /// the cube of the distance from there to the trailing edge. (They give the
-    /// inlet's blending factor, (1 - x)^3 over one pitch from the leading edge, 0.5
-    /// of the length at most, their eq. 15.41 and 15.42, and "a similar approach"
-    /// for the deviation towards the trailing edge: its mirror is taken here. They
-    /// blend the swirl velocity, this the angle.)
-    ///
-    /// Linear, or pitch <= 0: linear from the leading edge, as the deviation.
+    /// j: the row's distribution (BladeInfo::slip_distribution, with the passage's
+    /// angular width at the trailing edge, BladeInfo::slip_pitch), from a blade
+    /// models plugin; without one, or without pitch, linear from the leading edge,
+    /// as the deviation.
     template <typename T>
-    T slip_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch,
-                  SlipDistribution distribution)
+    T slip_weight(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int i, int j)
     {
-        const T m_le = g(i1, j).m, m_te = g(i2, j).m, m = g(i, j).m;
-        if (!(pitch > 0) || distribution == SlipDistribution::Linear)
-            return (m - m_le) / (m_te - m_le);
-        if (distribution == SlipDistribution::CaseyRobinson)
-        {
-            const T length = std::min(g(i2, j).y * pitch, (m_te - m_le) / 2);
-            const T t = (m - (m_te - length)) / length;
-            return t > 0 ? t * t * t : T{};
-        }
-        const T target = stanitz_prian_constant<T> * pitch;
-        T m_x = m_le, sum{};
-        for (int n = i2; n > i1; n--)
-        {
-            const T ra = g(n - 1, j).y, rb = g(n, j).y, dm = g(n, j).m - g(n - 1, j).m;
-            // (a stream line on the axis: guided nowhere short of the leading edge)
-            if (!(ra > 0 && rb > 0))
-                break;
-            const T d = dm * (1 / ra + 1 / rb) / 2;
-            if (sum + d >= target)
-            {
-                m_x = g(n, j).m - (target - sum) / d * dm;
-                break;
-            }
-            sum += d;
-        }
-        const T t = (m - m_x) / (m_te - m_x);
-        return t > 0 ? t * t : T{};
+        const int i1 = bld.i1, i2 = bld.i2;
+        if (!bld.slip_distribution || !(bld.slip_pitch > 0))
+            return (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
+        return row_weight(bld.slip_distribution, g, i, i1, i2, j, bld.slip_pitch);
     }
 
     /// The slip factor of blade row `bld` on stream line j, for a trailing edge Vm
@@ -424,28 +392,19 @@ namespace yams
     }
 
     /// The share of a row's incidence (the flow's angle at the leading edge less the
-    /// metal's) left in the flow's angle at station i of stream line j, in a row of
-    /// stations i1 to i2 whose passage is `pitch` wide at the leading edge (rad,
-    /// BladeInfo::incidence_pitch): (1 - x)^3, x the meridional distance from the
-    /// leading edge over one blade pitch there (r1 pitch), half of the row's length
-    /// at most; 0 further in. 1 at the leading edge. Casey and Robinson, Radial Flow
-    /// Turbocompressors, 2021, 15.7.1, eq. 15.41 and 15.42 (Wilkinson's blending
-    /// factor; they blend the swirl velocity, this the angle).
-    /// pitch <= 0: 0 past the leading edge, the flow on the blade from the first
-    /// station after it.
+    /// metal's) left in the flow's angle at station i of stream line j: 1 at the
+    /// leading edge, then the row's blending (BladeInfo::incidence_blending, with
+    /// the passage's angular width at the leading edge, BladeInfo::incidence_pitch),
+    /// from a blade models plugin; without one, 0: the flow on the blade from the
+    /// first station after the leading edge.
     template <typename T>
-    T incidence_weight(const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    T incidence_weight(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int i, int j)
     {
-        if (i <= i1)
+        if (i <= bld.i1)
             return 1;
-        if (!(pitch > 0))
+        if (!bld.incidence_blending)
             return 0;
-        const T m_le = g(i1, j).m, m_te = g(i2, j).m;
-        const T length = std::min(g(i1, j).y * pitch, (m_te - m_le) / 2);
-        if (!(length > 0))
-            return 0;
-        const T x = (g(i, j).m - m_le) / length;
-        return x < 1 ? (1 - x) * (1 - x) * (1 - x) : T{};
+        return row_weight(bld.incidence_blending, g, i, bld.i1, bld.i2, j, bld.incidence_pitch);
     }
 
     template <typename T>
@@ -502,14 +461,14 @@ namespace yams
                     {
                         const T sigma = slip_factor(g, *bld, j, vm2);
                         const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
-                        g(i, j).bet += slip_weight(g, i, i1, i2, j, bld->slip_pitch, bld->slip_distribution) * (bet2 - te.k);
+                        g(i, j).bet += slip_weight(g, *bld, i, j) * (bet2 - te.k);
                     }
                 }
                 // incidence: the leading edge's flow angle against the metal's, fading
-                // over the first blade pitch (the blade partly transparent there,
+                // after it as the row's blending has it (the blade partly transparent there,
                 // in place of all the turning to the metal angle at the first station)
-                if (bld && bld->incidence_pitch > 0.)
-                    g(i, j).bet += incidence_weight(g, i, i1, i2, j, bld->incidence_pitch) * (g(i1, j).bet - g(i1, j).k);
+                if (bld && bld->incidence_blending)
+                    g(i, j).bet += incidence_weight(g, *bld, i, j) * (g(i1, j).bet - g(i1, j).k);
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
             compute_gas_properties(solver_case,i); // needed for span grad
@@ -911,7 +870,7 @@ namespace yams
         // eq_massflow is not a pure function of vmi: each call starts from the
         // station's state the last one left (gas properties, the lagged flow
         // angle). Where that state weighs (downstream of a trailing edge with a
-        // large slip, Wiesner's at sigma 0.16), the slope can be noise of any sign
+        // large slip, sigma 0.16), the slope can be noise of any sign
         // and size, and the steps flew to the bounds and cycled there for all of
         // max_count: the station kept a fraction of its mass flow, and the run
         // diverged a few iterations later. A station the plain secant leaves

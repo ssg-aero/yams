@@ -1,5 +1,6 @@
 #include "yams_doctest.h"
 #include "centrifugal_case.h"
+#include "blade_models_case.h"
 #include <solvercasetools.h>
 
 #include <algorithm>
@@ -112,6 +113,7 @@ namespace
 // run again does the design's work.
 TEST_CASE("design.api_work_coefficient")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     const auto deg = std::numbers::pi / 180.;
     const double omega = 80000. * std::numbers::pi / 30.;
     auto psi = [](double l) { return 0.7 - 0.05 * l; };
@@ -155,7 +157,7 @@ TEST_CASE("design.api_work_coefficient")
                 REQUIRE(bld.slip);
                 sigma = bld.slip(l);
                 if (v.z > 0.)
-                    CHECK(sigma == doctest::Approx(yams::api::wiesner_slip(std::abs(te.k), v.z, r1, r2)).epsilon(1e-9));
+                    CHECK(sigma == doctest::Approx(yams::tests::wiesner_slip(std::abs(te.k), v.z, r1, r2)).epsilon(1e-9));
                 else
                     CHECK(sigma == doctest::Approx(0.85 + 0.05 * l).epsilon(1e-12));
                 CHECK(te.k > te.bet + 5. * deg);
@@ -219,17 +221,18 @@ TEST_CASE("design.api_work_coefficient")
 // slope at the trailing edge; the angle given back makes the design's flow again.
 TEST_CASE("design.api_qiu_slip")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     using namespace yams::api;
     const double omega = 80000. * std::numbers::pi / 30.;
     auto psi = [](double l) { return 0.7 - 0.05 * l; };
     // with the slip set in near the trailing edge the metal angle's slope there is
     // the inversion's own, and sigma has no single solution: refused
-    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.model = SlipModel::Qiu})), std::invalid_argument);
-    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::StanitzPrian, .model = SlipModel::Qiu})),
+    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.model = "qiu"})), std::invalid_argument);
+    CHECK_THROWS_AS(make_case(designed_impeller({.work_coefficient = psi}, Slip{.distribution = "stanitz_prian", .model = "qiu"})),
                     std::invalid_argument);
-    const auto distribution = SlipDistribution::Linear;
+    const auto distribution = "linear";
     {
-        const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.distribution = distribution, .model = SlipModel::Qiu});
+        const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.distribution = distribution, .model = "qiu"});
         auto res = solve(pb);
         REQUIRE(res.status == Status::Converged);
         const auto &bld = res.solver_case.bld_info_lst.front();
@@ -247,7 +250,7 @@ TEST_CASE("design.api_qiu_slip")
             work.push_back(te.H - g(i_le - 1, j).H);
             // the model at the angle found, and the slip's relation
             const double sigma = bld.slip(l);
-            CHECK(sigma == doctest::Approx(qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm)).epsilon(1e-9));
+            CHECK(sigma == doctest::Approx(yams::tests::qiu_slip(-te.k, 12., (te.y - b.y) / dm, te.y, te.Vm / u, (te.k - b.k) / dm)).epsilon(1e-9));
             CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
             // 0.908 at the hub, 0.913 at mid span, 0.969 at the shroud
             CHECK(sigma > 0.88);
@@ -275,10 +278,11 @@ TEST_CASE("design.api_qiu_slip")
 // the design's stream line; the angle given back makes the design's flow again.
 TEST_CASE("design.api_aungier_slip")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     using namespace yams::api;
     const double omega = 80000. * std::numbers::pi / 30.;
     auto psi = [](double l) { return 0.7 - 0.05 * l; };
-    const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.model = SlipModel::Aungier});
+    const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.model = "aungier"});
     auto res = solve(pb);
     REQUIRE(res.status == Status::Converged);
     const auto &bld = res.solver_case.bld_info_lst.front();
@@ -296,7 +300,7 @@ TEST_CASE("design.api_aungier_slip")
         const double l = te.l / g(i_te, nj - 1).l, u = omega * te.y;
         work.push_back(te.H - g(i_le - 1, j).H);
         const double sigma = bld.slip(l);
-        CHECK(sigma == doctest::Approx(aungier_slip(std::abs(te.k), 12., (te.y - b.y) / (te.m - b.m), rms(i_le), rms(i_te))).epsilon(1e-9));
+        CHECK(sigma == doctest::Approx(yams::tests::aungier_slip(std::abs(te.k), 12., (te.y - b.y) / (te.m - b.m), rms(i_le), rms(i_te))).epsilon(1e-9));
         CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
         CHECK(te.H - g(i_le - 1, j).H == doctest::Approx(psi(l) * u * u).epsilon(1e-6));
     }
@@ -318,6 +322,7 @@ TEST_CASE("design.api_aungier_slip")
 
 TEST_CASE("design.api_beta_out")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     const auto deg = std::numbers::pi / 180.;
     const double omega = 80000. * std::numbers::pi / 30.;
     auto res = yams::api::solve(designed_impeller({.beta_out = [deg](double) { return -45. * deg; }}, yams::api::Slip{}));
@@ -342,6 +347,7 @@ TEST_CASE("design.api_beta_out")
 // the row, not only the same work at its trailing edge.
 TEST_CASE("design.round_trip_in_row")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     using namespace yams::api;
     const auto deg = std::numbers::pi / 180.;
     auto psi = [](double l) { return 0.7 - 0.05 * l; };
@@ -353,12 +359,12 @@ TEST_CASE("design.round_trip_in_row")
     };
     std::vector<Variant> variants;
     variants.push_back({"psi, Wiesner, slip near the trailing edge", designed_impeller({.work_coefficient = psi}, Slip{})});
-    variants.push_back({"psi, Wiesner, Stanitz and Prian", designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::StanitzPrian})});
-    variants.push_back({"psi, Wiesner, linear slip", designed_impeller({.work_coefficient = psi}, Slip{.distribution = SlipDistribution::Linear})});
+    variants.push_back({"psi, Wiesner, Stanitz and Prian", designed_impeller({.work_coefficient = psi}, Slip{.distribution = "stanitz_prian"})});
+    variants.push_back({"psi, Wiesner, linear slip", designed_impeller({.work_coefficient = psi}, Slip{.distribution = "linear"})});
     variants.push_back({"beta out", designed_impeller({.beta_out = [deg](double) { return -45. * deg; }}, Slip{}), false});
     {
         auto pb = designed_impeller({.work_coefficient = psi}, Slip{});
-        pb.options.incidence_blending = true;
+        pb.options.incidence_blending = "default";
         variants.push_back({"psi, incidence blending", pb});
     }
     {
@@ -420,6 +426,7 @@ TEST_CASE("design.round_trip_in_row")
 
 TEST_CASE("design.api_invalid")
 {
+    YAMS_NEEDS_BLADE_MODELS();
     auto psi = [](double) { return 0.6; };
     auto beta = [](double) { return -0.5; };
     // one of the two
@@ -442,9 +449,9 @@ TEST_CASE("design.api_invalid")
     // the design's flow: refused, where it would give the flow's angle as the metal's
     {
         auto sc = yams::api::make_case(designed_impeller({.work_coefficient = psi}, std::nullopt));
-        sc.bld_info_lst[0].slip_flow = yams::api::qiu_slip_flow(12., 80000.);
+        sc.bld_info_lst[0].slip_flow = yams::tests::qiu_slip_flow(12., 80000.);
         CHECK_THROWS_AS(yams::switch_to_direct(sc), std::invalid_argument);
     }
     // Qiu's slip on the axis: none (U2 = 0), and no exception from the solver's loop
-    CHECK(yams::api::qiu_slip_flow(12., 80000.)(0., 0.3, 0., 0., 1., 0.) == 1.);
+    CHECK(yams::tests::qiu_slip_flow(12., 80000.)(0., 0.3, 0., 0., 1., 0.) == 1.);
 }
