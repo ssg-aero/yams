@@ -6,7 +6,7 @@ import pyams.yams as yams
 from pytest import approx
 import pytest
 import vtk
-from math import pi, radians, sin
+from math import cos, pi, radians, sin
 plot_on = bool(os.environ.get("YAMS_TESTS_PLOT"))  # interactive VTK plots, off by default
 
 def config_solver(state, solver_case):
@@ -197,3 +197,77 @@ def test_solve_base_rotor(channel4,state, expected):
         yams.plot(solver_case,"Vm",True)
         yams.plot(solver_case,"Tt",True)
         yams.plot_residual(solver_case.log)
+
+
+def test_slip_models():
+    # Aungier, Centrifugal Compressors, eq. 4-7 to 4-10 worked by hand: 12 blades,
+    # 30 deg of backsweep, r1 / r2 = 0.7; under the limit, Wiesner's value
+    assert yams.aungier_slip(radians(30.), 12., 1., 0.7, 1.) == approx(0.8328315, rel=1e-6)
+    assert yams.aungier_slip(radians(30.), 12., 1., 0.5, 1.) == approx(yams.wiesner_slip(radians(30.), 12., 0.5, 1.))
+    assert yams.wiesner_slip(0., 12., 0.5, 1.) == approx(1. - 1. / 12.**0.7)
+    # Qiu, thin radial blades: F = cos(2 pi / Z)
+    assert yams.qiu_slip(0., 8., 1., 0.078, 0.186, 0.) == approx(1. - cos(pi / 4.) * pi / 8.)
+    assert yams.effective_blade_count(9, 9, 0.5) == 13.5
+    with pytest.raises(ValueError):
+        yams.wiesner_slip(0.5, 12., 0.05, 0.05)
+    # as BladeInfo.slip_flow takes them: (l, phi2, k2, dk_dm, sin_gamma, r2)
+    f = yams.aungier_slip_flow(12., 0.7, 1.)
+    assert f(0.5, 0.3, -radians(30.), 0., 1., 1.) == approx(0.8328315, rel=1e-6)
+    q = yams.qiu_slip_flow(8., 1000.)
+    assert q(0.5, 0.186, 0., 0., 1., 0.078) == approx(yams.qiu_slip(0., 8., 1., 0.078, 0.186, 0.))
+
+    b = yams.BladeInfo()
+    assert not b.has_slip()
+    assert b.slip_distribution == yams.SlipDistribution.Linear
+    b.slip_flow = f
+    b.slip_distribution = yams.SlipDistribution.CaseyRobinson
+    b.slip_pitch = 2 * pi / 12
+    b.incidence_pitch = 2 * pi / 12
+    assert b.has_slip()
+    assert b.slip_flow(0.5, 0.3, -radians(30.), 0., 1., 1.) == approx(0.8328315, rel=1e-6)
+    assert b.slip_distribution == yams.SlipDistribution.CaseyRobinson
+    assert b.slip_pitch == approx(2 * pi / 12)
+
+
+@pytest.mark.parametrize("slip_flow", [False, True])
+def test_solve_rotor_slip(channel4, slip_flow):
+    # a rotor in DIRECT mode without metal angle: Vu2 = sigma U2 at the trailing edge,
+    # the slip factor given against the span or by a function of the flow
+    crv_lst = channel4
+    knots = crv_lst[1].knots()
+    pts, ni, nj, n_iso_ksi, n_iso_eth = yams.mesh_channel(crv_lst, knots, 21, 30)
+    sgrid = gbs.make_structuredgrid(pts, ni, nj)
+    i1 = int(ni / 3.0)
+    i2 = int(2.0 * ni / 3.0)
+
+    blade_info = yams.BladeInfo()
+    blade_info.i1 = i1
+    blade_info.i_s = int(ni / 2.0)
+    blade_info.i2 = i2
+    blade_info.mode = yams.MeridionalBladeMode.DIRECT
+    blade_info.omg = 5000 / 30 * pi
+    sigma = lambda l: 0.9 - 0.05 * l
+    seen = []
+    if slip_flow:
+        def model(l, phi2, k2, dk_dm, sin_gamma, r2):
+            seen.append((phi2, k2, r2))
+            return sigma(l)
+        blade_info.slip_flow = model
+    else:
+        blade_info.slip = sigma
+
+    solver_case = yams.make_solver_case(sgrid, [(blade_info, lambda m, l: 0.)])
+    config_solver({"max_geom": 500, "relax_factor": 0.05, "Ts_min": 300., "Ts_delta": 30., "Vm_moy": 100.}, solver_case)
+    yams.curvature_solver(solver_case)
+    assert solver_case.converged
+    g = solver_case.gi.g
+    for j in range(nj):
+        p = g(i2, j)
+        l = p.l / g(i2, nj - 1).l
+        assert p.Vu == approx(sigma(l) * p.y * blade_info.omg, rel=1e-6)
+    if slip_flow:
+        # the flow coefficient, the metal angle and the radius of the trailing edge
+        phi2, k2, r2 = seen[-1]
+        assert phi2 > 0.
+        assert k2 == 0.
+        assert r2 == approx(g(i2, nj - 1).y)

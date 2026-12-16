@@ -489,9 +489,7 @@ double effective_blade_count(const BladeRow &row);
     pente m des cambrures en arc de cercle (6-23, seule la NACA 65 est
     utilisée), Howell modifié (6-26) pour les aubes directrices d'entrée, et
     leur absence d'effet d'incidence.
-  - restent ouverts : plafond de 80° non inversé en conception ; liaisons
-    Python sans `slip_flow`, `slip_distribution`, `slip_pitch`,
-    `incidence_pitch` ; pas d'aller-retour vérifié en compressible (le dessin du
+  - restent ouverts : plafond de 80° non inversé en conception ; pas d'aller-retour vérifié en compressible (le dessin du
     gabarit y finit en `FlowReversal`).
 - **Modèle de glissement de Qiu (`Slip::model = SlipModel::Qiu`, 2026-12-15) :**
   Qiu, Japikse, Zhao et Anderson (J. Turbomach. 133, 041018, 2011 ; l'article est
@@ -697,6 +695,12 @@ inchangés.
   départage donc pas les deux modèles : il faudra une roue hélico-centrifuge
   ou un grand rapport de rayons.
 - Non codé : le contrôle du rapport limite pour les splitters seuls.
+- Liaisons Python (`yams`) : `BladeInfo.slip`, `slip_flow`,
+  `slip_distribution`, `slip_pitch`, `incidence_pitch`, l'énumération
+  `SlipDistribution` et les modèles `wiesner_slip`, `aungier_slip`,
+  `qiu_slip`, `aungier_slip_flow`, `qiu_slip_flow`,
+  `effective_blade_count`. L'API `yams::api` (Problem, solve) n'est pas liée
+  en Python : les modèles s'y posent sur `BladeInfo`.
 
 - **Formule de base (4-7)** : σ = 1 − √(sin β2) · sin αC2 / z^0.7, β2 compté
   depuis la tangente et αC2 la pente de la ligne de courant sur l'axe.

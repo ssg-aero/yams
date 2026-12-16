@@ -12,6 +12,7 @@ namespace py = pybind11;
 #include <eqcurvaturesolver.h>
 #include <gridrender.h>
 #include <curvaturesolver.h>
+#include <meridionalapi.h>
 #include <plots.h>
 #include <vtk_bind.h>
 #include <gbs-render/vtkgridrender.h>
@@ -145,6 +146,37 @@ PYBIND11_MODULE(yams, m)
     .value("DIRECT", MeridionalBladeMode::DIRECT)
     ;
 
+    py::enum_<SlipDistribution>(m, "SlipDistribution", "How a row's slip sets in along it (BladeInfo.slip_distribution)")
+    .value("Linear", SlipDistribution::Linear)
+    .value("StanitzPrian", SlipDistribution::StanitzPrian)
+    .value("CaseyRobinson", SlipDistribution::CaseyRobinson)
+    ;
+
+    // The slip models (yams::api): angles in rad, sigma in [0, 1], multiplying the
+    // slip velocity over U2: Vu2 = sigma U2 + Vm2 tan(k2)
+    m.def("wiesner_slip", &api::wiesner_slip,
+          "Wiesner's slip factor: kappa2 the trailing edge's metal angle from the meridional direction (rad), z the blade count, "
+          "r1 and r2 the impeller's radii (0 < r1 < r2)",
+          py::arg("kappa2"), py::arg("z"), py::arg("r1"), py::arg("r2"));
+    m.def("aungier_slip", &api::aungier_slip,
+          "Aungier's slip factor: Wiesner's with sin_slope = dr/dm of the stream line at the trailing edge and his radius ratio correction",
+          py::arg("kappa2"), py::arg("z"), py::arg("sin_slope"), py::arg("r1"), py::arg("r2"));
+    m.def("qiu_slip", &api::qiu_slip,
+          "Qiu's slip factor: backsweep (rad, positive against the rotation), z the blade count at the exit, sin_gamma = dr/dm, "
+          "r2, phi2 = Vm2 / U2, turning = dbeta/dm (rad/m), t2 the trailing edge's thickness",
+          py::arg("backsweep"), py::arg("z"), py::arg("sin_gamma"), py::arg("r2"), py::arg("phi2"), py::arg("turning"), py::arg("t2") = 0.);
+    m.def("effective_blade_count",
+          [](size_t blades, size_t splitters, T splitter_length) { return T(blades) + T(splitters) * splitter_length; },
+          "The blade count of Wiesner's and Aungier's models with splitters: blades + splitters * splitter_length "
+          "(their meridional length over the blades')",
+          py::arg("blades"), py::arg("splitters"), py::arg("splitter_length"));
+    m.def("aungier_slip_flow",
+          [](T z, T r1, T r2) -> std::function<T(T, T, T, T, T, T)> { return api::aungier_slip_flow(z, r1, r2); },
+          "Aungier's slip as BladeInfo.slip_flow takes it", py::arg("z"), py::arg("r1"), py::arg("r2"));
+    m.def("qiu_slip_flow",
+          [](T z, T rpm, T t2) -> std::function<T(T, T, T, T, T, T)> { return api::qiu_slip_flow(z, rpm, t2); },
+          "Qiu's slip as BladeInfo.slip_flow takes it (rpm for the rotation's sign)", py::arg("z"), py::arg("rpm"), py::arg("t2") = 0.);
+
     py::class_<BladeInfo<T>>(m,"BladeInfo")
     .def(py::init<>())
     .def_readwrite("name",&BladeInfo<T>::name)
@@ -166,7 +198,16 @@ PYBIND11_MODULE(yams, m)
     .def_readwrite("eps",&BladeInfo<T>::eps)
     .def_readwrite("gauge",&BladeInfo<T>::gauge)
     .def_readwrite("max_thickness",&BladeInfo<T>::max_thickness)
+    .def_readwrite("max_cam_pos",&BladeInfo<T>::max_cam_pos)
     .def_readwrite("compute_dev",&BladeInfo<T>::compute_dev)
+    // slip at the trailing edge (DIRECT mode): slip(l), or slip_flow(l, phi2, k2,
+    // dk_dm, sin_gamma, r2) for a model that follows the flow
+    .def_readwrite("slip",&BladeInfo<T>::slip)
+    .def_readwrite("slip_flow",&BladeInfo<T>::slip_flow)
+    .def("has_slip",&BladeInfo<T>::has_slip)
+    .def_readwrite("slip_distribution",&BladeInfo<T>::slip_distribution)
+    .def_readwrite("slip_pitch",&BladeInfo<T>::slip_pitch)
+    .def_readwrite("incidence_pitch",&BladeInfo<T>::incidence_pitch)
     ;
 
     py::enum_<MeridionalBC>(m, "MeridionalBC", py::arithmetic())
