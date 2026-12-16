@@ -3,8 +3,11 @@
 #include "centrifugal_case.h"
 #include "rotor37_case.h"
 #include <cmath>
+#include <cstdio>
+#include <format>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 // The blade models' registry (blademodels.h) with models made here: yams carries
 // none, a plugin gives them. These stand in for one.
@@ -14,6 +17,31 @@ namespace
     // sigma falling with the flow coefficient, per stream line
     double stub_sigma_flow(const yams_slip_input *in) { return 0.95 - 0.2 * in->phi2; }
     double stub_sigma_nan(const yams_slip_input *) { return std::nan(""); }
+    // a model that has something to say over mid span, with the flow it was given
+    int stub_warning(const yams_slip_input *in, char *text, int size)
+    {
+        if (!(in->l > 0.5))
+            return 0;
+        return std::snprintf(text, size_t(size), "span over 0.5 (phi2 %s, r2 %s)", in->phi2 > 0. ? "known" : "unknown", in->r2 > 0. ? "known" : "unknown");
+    }
+    // the same on every stream line
+    int stub_warning_row(const yams_slip_input *in, char *text, int size) { return std::snprintf(text, size_t(size), "%.0f blades", in->z_exit); }
+    // functions that break the contract: no end of text, an exception
+    int stub_warning_unended(const yams_slip_input *, char *text, int)
+    {
+        text[0] = 'a', text[1] = 'b', text[2] = 'c';
+        return 3;
+    }
+    int stub_warning_throws(const yams_slip_input *, char *, int) { throw std::runtime_error("no"); }
+    // the input a designed row's model is asked with
+    int stub_warning_turning(const yams_slip_input *in, char *text, int size)
+    {
+        return std::snprintf(text, size_t(size), "k2 %.6f dk_dm %.4f", in->k2, in->dk_dm);
+    }
+    int stub_deviation_warning(const yams_deviation_input *in, char *text, int size)
+    {
+        return in->solidity > 2. ? std::snprintf(text, size_t(size), "solidity %.1f over 2", in->solidity) : 0;
+    }
     // the slip over the second half of the row's length, the incidence over the first
     double stub_late(const double *m, const double *, int n, int i, double)
     {
@@ -36,12 +64,18 @@ namespace
             {"stub_rotor", stub_sigma, YAMS_SLIP_ROTOR},
             {"stub_turning", stub_sigma, YAMS_SLIP_TURNING},
             {"stub_nan", stub_sigma_nan, 0},
+            {"stub_warns", stub_sigma, 0, stub_warning},
+            {"stub_flow_warns", stub_sigma_flow, YAMS_SLIP_FLOW, stub_warning},
+            {"stub_warns_row", stub_sigma, 0, stub_warning_row},
+            {"stub_unended", stub_sigma, 0, stub_warning_unended},
+            {"stub_throws", stub_sigma, 0, stub_warning_throws},
+            {"stub_turning_warns", stub_sigma, YAMS_SLIP_TURNING, stub_warning_turning},
         };
         static const yams_weight_model late[] = {{"stub_late", stub_late}};
         static const yams_weight_model early[] = {{"stub_early", stub_early}};
-        static const yams_deviation_model deviation[] = {{"stub_deviation", stub_deviation}};
+        static const yams_deviation_model deviation[] = {{"stub_deviation", stub_deviation, stub_deviation_warning}};
         // (no default: the tests name their models, whatever plugin is loaded too)
-        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 6, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
+        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 12, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
         static const bool done = (yams::blade_models::register_models(table), true);
         (void)done;
     }
@@ -138,6 +172,98 @@ TEST_CASE("blademodels.slip_model")
         const auto sc = make_case(nan);
         REQUIRE(sc.bld_info_lst[0].slip);
         CHECK_THROWS_AS(sc.bld_info_lst[0].slip(0.5), std::invalid_argument);
+    }
+}
+
+// What a model says of its input (yams_slip_model::warning) comes out in the
+// result's warnings, once per row: in DIRECT mode and for a designed row
+TEST_CASE("blademodels.warnings")
+{
+    using namespace yams::api;
+    namespace bm = yams::blade_models;
+    register_stubs();
+    // the registry's side
+    yams_slip_input in{};
+    in.l = 0.25;
+    CHECK(bm::slip("stub_warns").warn(in).empty());
+    in.l = 0.75;
+    CHECK(bm::slip("stub_warns").warn(in) == "span over 0.5 (phi2 unknown, r2 unknown)");
+    CHECK(bm::slip("stub").warn(in).empty()); // a model without the function
+    // a function that does not end its text, one that throws: harmless
+    CHECK(bm::slip("stub_unended").warn(in) == "abc");
+    CHECK(bm::slip("stub_throws").warn(in).empty());
+    yams_deviation_input cascade{};
+    cascade.solidity = 2.5;
+    CHECK(bm::deviation("stub_deviation").warn(cascade) == "solidity 2.5 over 2");
+    cascade.solidity = 1.;
+    CHECK(bm::deviation("stub_deviation").warn(cascade).empty());
+
+    auto said = [](const Result &res) {
+        std::vector<std::string> w;
+        for (const auto &s : res.warnings)
+            if (s.find("slip model '") != std::string::npos)
+                w.push_back(s);
+        return w;
+    };
+    for (const char *name : {"stub_warns", "stub_flow_warns"})
+    {
+        CAPTURE(name);
+        auto pb = impeller();
+        pb.rows[0].slip = Slip{.distribution = "linear", .model = name};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const size_t nj = res.solver_case.gi->g->nCols();
+        const auto w = said(res);
+        REQUIRE(w.size() == 1);
+        INFO(w[0]);
+        // the stream lines over mid span, the first of them, the solved flow given
+        size_t over = 0, first = nj;
+        const auto &g = *res.solver_case.gi->g;
+        for (size_t j = 0; j < nj; j++)
+            if (g(res.rows[0].i_te, j).l / g(res.rows[0].i_te, nj - 1).l > 0.5)
+            {
+                over++;
+                first = std::min(first, j);
+            }
+        CHECK(w[0] == std::format("blade row {}, slip model '{}', {} of {} stream line(s), stream line {}: span over 0.5 (phi2 known, r2 known)",
+                                  pb.rows[0].name, name, over, nj, first));
+        // the same sentence on every stream line: said for the row
+        pb.rows[0].slip->model = "stub_warns_row";
+        const auto row = said(solve(pb));
+        REQUIRE(row.size() == 1);
+        CHECK(row[0] == std::format("blade row {}, slip model 'stub_warns_row': {} blades", pb.rows[0].name, pb.rows[0].blade_count));
+        // a model without the function: nothing
+        pb.rows[0].slip->model = "stub";
+        CHECK(said(solve(pb)).empty());
+        // a designed row: said once, by the inversion
+        auto design = impeller();
+        design.rows[0].metal_angle = nullptr;
+        design.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        design.rows[0].slip = Slip{.distribution = "linear", .model = name};
+        const auto res_design = solve(design);
+        REQUIRE(res_design.status == Status::Converged);
+        const auto wd = said(res_design);
+        REQUIRE(wd.size() == 1);
+        CHECK(wd[0].ends_with("span over 0.5 (phi2 known, r2 known)"));
+    }
+    // a designed row and a model taking the metal angle's slope: asked with the
+    // angle found and its slope as DIRECT reads them, per stream line
+    {
+        auto design = impeller();
+        design.rows[0].metal_angle = nullptr;
+        design.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        design.rows[0].slip = Slip{.distribution = "linear", .model = "stub_turning_warns"};
+        const auto res = solve(design);
+        REQUIRE(res.status == Status::Converged);
+        const auto w = said(res);
+        REQUIRE(w.size() == 1);
+        INFO(w[0]);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols(), i2 = res.rows[0].i_te;
+        // (the grid carries the angle found: switch_to_direct)
+        const auto &te = g(i2, 0), &b = g(i2 - 1, 0);
+        CHECK(w[0] == std::format("blade row {}, slip model 'stub_turning_warns', {} of {} stream line(s), stream line 0: k2 {:.6f} dk_dm {:.4f}",
+                                  design.rows[0].name, nj, nj, te.k, (te.k - b.k) / (te.m - b.m)));
     }
 }
 

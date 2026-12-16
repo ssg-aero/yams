@@ -26,7 +26,7 @@ extern "C"
 #endif
 
 /// The interface's version, yams_blade_models::abi: a plugin of another one is refused
-#define YAMS_BLADE_MODELS_ABI 1u
+#define YAMS_BLADE_MODELS_ABI 2u
 
 /// What a slip model is given, on one stream line of a blade row
 typedef struct yams_slip_input
@@ -67,6 +67,17 @@ typedef struct yams_slip_model
     /// Vu2 = sigma U2 + Vm2 tan(k2). Not a number: outside the model's domain.
     double (*sigma)(const yams_slip_input *);
     unsigned flags;
+    /// What the model has to say of this input, for the user: outside the range
+    /// it was fitted on, a correction it applied, a bound it was held at. Writes
+    /// a sentence in `text` (`size` bytes, ended by a 0, cut if longer) without
+    /// the row's or the model's name, which the caller adds, and returns its
+    /// length; 0 when it has nothing to say. Null: a model that never warns.
+    /// yams asks it once a calculation is solved, without a field that is not a
+    /// number, on each stream line, with the solved flow in the input (for a
+    /// designed row dk_dm is given to the models of YAMS_SLIP_TURNING only). A
+    /// model without it is silent wherever it is used: what it has to say of a
+    /// row far from what it was fitted on is its own to write.
+    int (*warning)(const yams_slip_input *, char *text, int size);
 } yams_slip_model;
 
 /// A weight along a blade row's stream line of n points, from the leading edge
@@ -106,6 +117,8 @@ typedef struct yams_deviation_model
     const char *name;
     /// The deviation at the trailing edge, degrees: beta2 = kappa2 + deviation
     double (*deviation)(const yams_deviation_input *);
+    /// What the model has to say of this input, as yams_slip_model::warning
+    int (*warning)(const yams_deviation_input *, char *text, int size);
 } yams_deviation_model;
 
 typedef struct yams_blade_models
@@ -135,6 +148,7 @@ typedef const yams_blade_models *(*yams_blade_models_entry)(void);
 #ifdef __cplusplus
 } // extern "C"
 
+#include <algorithm>
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
@@ -159,11 +173,42 @@ namespace yams::blade_models
     /// linearly from the leading edge
     inline constexpr std::string_view linear = "linear";
 
+    namespace detail
+    {
+        /// A model's warning on an input, empty when it has none
+        template <typename In>
+        std::string warning_text(int (*warning)(const In *, char *, int), const In &in)
+        {
+            if (!warning)
+                return {};
+            // (whatever the function does of its contract: the text ends in the
+            // buffer, at the length it returned at most, and no exception of a
+            // table registered by the program leaves a calculation that is done)
+            char text[1024] = {};
+            try
+            {
+                const int n = warning(&in, text, int(sizeof text));
+                if (n <= 0)
+                    return {};
+                text[std::min(size_t(n), sizeof text - 1)] = 0;
+                return std::string(text);
+            }
+            catch (...)
+            {
+                return {};
+            }
+        }
+    }
+
     struct SlipModel
     {
         std::string name;
         double (*sigma)(const yams_slip_input *){};
         unsigned flags{};
+        int (*warning)(const yams_slip_input *, char *, int){};
+        /// What the model has to say of this input (yams_slip_model::warning),
+        /// empty when nothing
+        std::string warn(const yams_slip_input &in) const { return detail::warning_text(warning, in); }
     };
     struct WeightModel
     {
@@ -174,6 +219,10 @@ namespace yams::blade_models
     {
         std::string name;
         double (*deviation)(const yams_deviation_input *){};
+        int (*warning)(const yams_deviation_input *, char *, int){};
+        /// What the model has to say of this input (yams_deviation_model::warning),
+        /// empty when nothing
+        std::string warn(const yams_deviation_input &in) const { return detail::warning_text(warning, in); }
     };
 
     namespace detail
@@ -213,7 +262,7 @@ namespace yams::blade_models
                                          std::to_string(t.abi) + ", this yams takes " + std::to_string(YAMS_BLADE_MODELS_ABI));
             for (unsigned k = 0; k < t.n_slip; k++)
                 if (t.slip[k].name && t.slip[k].sigma)
-                    put(r.slip, SlipModel{t.slip[k].name, t.slip[k].sigma, t.slip[k].flags});
+                    put(r.slip, SlipModel{t.slip[k].name, t.slip[k].sigma, t.slip[k].flags, t.slip[k].warning});
             for (unsigned k = 0; k < t.n_slip_distribution; k++)
                 if (t.slip_distribution[k].name && t.slip_distribution[k].weight)
                     put(r.slip_distribution, WeightModel{t.slip_distribution[k].name, t.slip_distribution[k].weight});
@@ -222,7 +271,7 @@ namespace yams::blade_models
                     put(r.incidence, WeightModel{t.incidence[k].name, t.incidence[k].weight});
             for (unsigned k = 0; k < t.n_deviation; k++)
                 if (t.deviation[k].name && t.deviation[k].deviation)
-                    put(r.deviation, DeviationModel{t.deviation[k].name, t.deviation[k].deviation});
+                    put(r.deviation, DeviationModel{t.deviation[k].name, t.deviation[k].deviation, t.deviation[k].warning});
             auto set = [](std::string &d, const char *s) { if (s && *s) d = s; };
             set(r.default_slip, t.default_slip);
             set(r.default_slip_distribution, t.default_slip_distribution);
