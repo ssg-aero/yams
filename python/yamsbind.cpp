@@ -12,6 +12,7 @@ namespace py = pybind11;
 #include <eqcurvaturesolver.h>
 #include <gridrender.h>
 #include <curvaturesolver.h>
+#include <blademodels.h>
 #include <plots.h>
 #include <vtk_bind.h>
 #include <gbs-render/vtkgridrender.h>
@@ -145,6 +146,60 @@ PYBIND11_MODULE(yams, m)
     .value("DIRECT", MeridionalBladeMode::DIRECT)
     ;
 
+    // The blade models (blademodels.h): slip models, slip distributions, incidence
+    // blendings and deviation models come from a plugin, a shared library
+    m.def("load_blade_models", &blade_models::load,
+          "Load a blade models plugin (a shared library); the YAMS_BLADE_MODELS environment variable names one loaded at first use",
+          py::arg("path"));
+    m.def("blade_models", []()
+          {
+              py::dict d;
+              d["plugins"] = blade_models::plugins();
+              d["slip"] = blade_models::slip_names();
+              d["slip_distribution"] = blade_models::slip_distribution_names();
+              d["incidence"] = blade_models::incidence_names();
+              d["deviation"] = blade_models::deviation_names();
+              return d;
+          },
+          "The plugins loaded and the names of their models, by kind");
+    // angles in rad, signed as yams' beta; sigma in [0, 1] multiplies the slip
+    // velocity over U2: Vu2 = sigma U2 + Vm2 tan(k2)
+    auto slip_input = [](T l, T phi2, T k2, T dk_dm, T sin_gamma, T r2, T row_r1, T row_r2, T z_effective, T z_exit, T rotation, T te_thickness)
+    {
+        yams_slip_input in{};
+        in.l = l;
+        in.phi2 = phi2;
+        in.k2 = k2;
+        in.dk_dm = dk_dm;
+        in.sin_gamma = sin_gamma;
+        in.r2 = r2;
+        in.row_r1 = row_r1;
+        in.row_r2 = row_r2;
+        in.z_effective = z_effective;
+        in.z_exit = z_exit > 0 ? z_exit : z_effective;
+        in.rotation = rotation;
+        in.te_thickness = te_thickness;
+        return in;
+    };
+    m.def("slip_factor",
+          [slip_input](const std::string &model, T k2, T z_effective, T row_r1, T row_r2, T sin_gamma, T r2, T phi2, T dk_dm, T z_exit,
+                       T rotation, T te_thickness, T l)
+          {
+              const auto in = slip_input(l, phi2, k2, dk_dm, sin_gamma, r2 > 0 ? r2 : row_r2, row_r1, row_r2, z_effective, z_exit, rotation, te_thickness);
+              return blade_models::slip(model).sigma(&in);
+          },
+          "The slip factor of a plugin's slip model ('' for the default one) at a trailing edge: k2 its metal angle (rad), z_effective "
+          "the blade count with the splitters weighted by their length (z_exit, counted whole, when it differs), row_r1 and row_r2 the "
+          "row's radii, sin_gamma = dr/dm of the stream line, r2 its radius there (row_r2 by default), phi2 = Vm2 / U2, dk_dm the metal "
+          "angle's slope (rad/m), rotation the sign of the rotation speed. Not a number outside the model's domain.",
+          py::arg("model"), py::arg("k2"), py::arg("z_effective"), py::arg("row_r1"), py::arg("row_r2"), py::arg("sin_gamma") = 1.,
+          py::arg("r2") = 0., py::arg("phi2") = 0., py::arg("dk_dm") = 0., py::arg("z_exit") = 0., py::arg("rotation") = 1.,
+          py::arg("te_thickness") = 0., py::arg("l") = 0.5);
+    m.def("effective_blade_count",
+          [](size_t blades, size_t splitters, T splitter_length) { return T(blades) + T(splitters) * splitter_length; },
+          "The blade count of a slip model with splitters: blades + splitters * splitter_length (their meridional length over the blades')",
+          py::arg("blades"), py::arg("splitters"), py::arg("splitter_length"));
+
     py::class_<BladeInfo<T>>(m,"BladeInfo")
     .def(py::init<>())
     .def_readwrite("name",&BladeInfo<T>::name)
@@ -166,7 +221,45 @@ PYBIND11_MODULE(yams, m)
     .def_readwrite("eps",&BladeInfo<T>::eps)
     .def_readwrite("gauge",&BladeInfo<T>::gauge)
     .def_readwrite("max_thickness",&BladeInfo<T>::max_thickness)
+    .def_readwrite("max_cam_pos",&BladeInfo<T>::max_cam_pos)
     .def_readwrite("compute_dev",&BladeInfo<T>::compute_dev)
+    // slip at the trailing edge (DIRECT mode): slip(l), or slip_flow(l, phi2, k2,
+    // dk_dm, sin_gamma, r2) for a model that follows the flow
+    .def_readwrite("slip",&BladeInfo<T>::slip)
+    .def_readwrite("slip_flow",&BladeInfo<T>::slip_flow)
+    .def("has_slip",&BladeInfo<T>::has_slip)
+    .def_readwrite("slip_pitch",&BladeInfo<T>::slip_pitch)
+    .def_readwrite("incidence_pitch",&BladeInfo<T>::incidence_pitch)
+    // the models of a blade models plugin, by name ('' for the default one)
+    .def("set_slip_model",
+        [slip_input](BladeInfo<T> &self, const std::string &name, T z_effective, T row_r1, T row_r2, T z_exit, T te_thickness)
+        {
+            const auto model = blade_models::slip(name);
+            const T rotation = self.omg < 0 ? -1. : self.omg > 0 ? 1. : 0.;
+            self.slip = nullptr;
+            self.slip_flow = [model, slip_input, z_effective, row_r1, row_r2, z_exit, rotation, te_thickness](T l, T phi2, T k2, T dk_dm, T sin_gamma, T r2)
+            {
+                const auto in = slip_input(l, phi2, k2, dk_dm, sin_gamma, r2, row_r1, row_r2, z_effective, z_exit, rotation, te_thickness);
+                const double sigma = model.sigma(&in);
+                if (!(sigma >= 0. && sigma <= 1.))
+                    throw std::invalid_argument("yams: the row is outside the domain of the slip model '" + model.name + "'");
+                return sigma;
+            };
+        },
+        "The slip factor from a plugin's slip model (slip_flow is set; omg, the rotation speed, must be set before): z_effective the "
+        "blade count with the splitters weighted by their length, row_r1 and row_r2 the row's radii",
+        py::arg("name"), py::arg("z_effective"), py::arg("row_r1"), py::arg("row_r2"), py::arg("z_exit") = 0., py::arg("te_thickness") = 0.)
+    .def("set_slip_distribution",
+        [](BladeInfo<T> &self, const std::string &name) { self.slip_distribution = blade_models::slip_distribution(name).weight; },
+        "How the slip sets in along the row: a plugin's slip distribution, or 'linear' (with slip_pitch, the passage's angular width "
+        "at the trailing edge)", py::arg("name") = "")
+    .def("set_incidence_blending",
+        [](BladeInfo<T> &self, const std::string &name) { self.incidence_blending = blade_models::incidence(name).weight; },
+        "How the incidence fades after the leading edge: a plugin's incidence blending (with incidence_pitch, the passage's angular "
+        "width at the leading edge)", py::arg("name") = "")
+    .def("set_deviation_model",
+        [](BladeInfo<T> &self, const std::string &name) { self.deviation_model = blade_models::deviation(name).deviation; },
+        "The deviation model of compute_dev: a plugin's (the default one when not set)", py::arg("name") = "")
     ;
 
     py::enum_<MeridionalBC>(m, "MeridionalBC", py::arithmetic())

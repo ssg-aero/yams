@@ -21,3 +21,5 @@ __pycache__
 !tests/data/test_005.vts
 !tests/data/test_006.vts
 !tests/data/test_007.vts
+# reference documents (books, papers): not in the repository
+/refs/

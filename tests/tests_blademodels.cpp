@@ -1,0 +1,233 @@
+#include "yams_doctest.h"
+#include <meridionalapi.h>
+#include "centrifugal_case.h"
+#include "rotor37_case.h"
+#include <cmath>
+#include <numbers>
+#include <stdexcept>
+
+// The blade models' registry (blademodels.h) with models made here: yams carries
+// none, a plugin gives them. These stand in for one.
+namespace
+{
+    double stub_sigma(const yams_slip_input *in) { return 0.9 - 0.05 * in->l; }
+    // sigma falling with the flow coefficient, per stream line
+    double stub_sigma_flow(const yams_slip_input *in) { return 0.95 - 0.2 * in->phi2; }
+    double stub_sigma_nan(const yams_slip_input *) { return std::nan(""); }
+    // the slip over the second half of the row's length, the incidence over the first
+    double stub_late(const double *m, const double *, int n, int i, double)
+    {
+        const double t = 2. * (m[i] - m[0]) / (m[n - 1] - m[0]) - 1.;
+        return t > 0. ? t : 0.;
+    }
+    double stub_early(const double *m, const double *, int n, int i, double)
+    {
+        const double t = 1. - 2. * (m[i] - m[0]) / (m[n - 1] - m[0]);
+        return t > 0. ? t : 0.;
+    }
+    double stub_deviation(const yams_deviation_input *in) { return 2. + 0.1 * in->camber; }
+
+    void register_stubs()
+    {
+        static const yams_slip_model slip[] = {
+            {"stub", stub_sigma, 0},
+            {"stub_flow", stub_sigma_flow, YAMS_SLIP_FLOW},
+            {"stub_impeller", stub_sigma, YAMS_SLIP_CENTRIFUGAL},
+            {"stub_rotor", stub_sigma, YAMS_SLIP_ROTOR},
+            {"stub_turning", stub_sigma, YAMS_SLIP_TURNING},
+            {"stub_nan", stub_sigma_nan, 0},
+        };
+        static const yams_weight_model late[] = {{"stub_late", stub_late}};
+        static const yams_weight_model early[] = {{"stub_early", stub_early}};
+        static const yams_deviation_model deviation[] = {{"stub_deviation", stub_deviation}};
+        // (no default: the tests name their models, whatever plugin is loaded too)
+        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 6, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
+        static const bool done = (yams::blade_models::register_models(table), true);
+        (void)done;
+    }
+
+    yams::api::Problem impeller()
+    {
+        auto pb = yams::tests::centrifugal_problem();
+        pb.rows[0].rpm = 80000.;
+        pb.inlet.vm_mean = 85.;
+        pb.options.compressible = false;
+        return pb;
+    }
+}
+
+TEST_CASE("blademodels.registry")
+{
+    namespace bm = yams::blade_models;
+    register_stubs();
+    REQUIRE(bm::loaded());
+    CHECK(bm::slip("stub").sigma == &stub_sigma);
+    CHECK(bm::slip("stub_flow").flags == unsigned(YAMS_SLIP_FLOW));
+    CHECK(bm::slip_distribution("stub_late").weight == &stub_late);
+    CHECK(bm::incidence("stub_early").weight == &stub_early);
+    CHECK(bm::deviation("stub_deviation").deviation == &stub_deviation);
+    // yams' own distribution: no function
+    CHECK(bm::slip_distribution("linear").weight == nullptr);
+    CHECK_THROWS_AS(bm::slip("nobody"), std::invalid_argument);
+    CHECK_THROWS_AS(bm::slip_distribution("nobody"), std::invalid_argument);
+    CHECK_THROWS_AS(bm::incidence("nobody"), std::invalid_argument);
+    CHECK_THROWS_AS(bm::deviation("nobody"), std::invalid_argument);
+    CHECK_THROWS_AS(bm::load("/nonexistent/blade_models.so"), std::runtime_error);
+    // another interface version: refused
+    yams_blade_models other{};
+    other.abi = YAMS_BLADE_MODELS_ABI + 1;
+    other.name = "other";
+    CHECK_THROWS_AS(bm::register_models(other), std::runtime_error);
+    // a model registered again replaces the one of the same name
+    const auto count = bm::slip_names().size();
+    static const yams_slip_model again[] = {{"stub_nan", stub_sigma_nan, YAMS_SLIP_ROTOR}};
+    yams_blade_models t{};
+    t.abi = YAMS_BLADE_MODELS_ABI;
+    t.name = "again";
+    t.slip = again;
+    t.n_slip = 1;
+    bm::register_models(t);
+    CHECK(bm::slip_names().size() == count);
+    CHECK(bm::slip("stub_nan").flags == unsigned(YAMS_SLIP_ROTOR));
+}
+
+// A slip model of the registry on the centrifugal impeller, in DIRECT mode
+TEST_CASE("blademodels.slip_model")
+{
+    using namespace yams::api;
+    register_stubs();
+    for (const char *name : {"stub", "stub_flow"})
+    {
+        CAPTURE(name);
+        auto pb = impeller();
+        pb.rows[0].slip = Slip{.distribution = "linear", .model = name};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            const auto &te = g(i_te, j);
+            const double u = te.y * te.omg, l = te.l / g(i_te, nj - 1).l;
+            const double sigma = std::string(name) == "stub" ? 0.9 - 0.05 * l : 0.95 - 0.2 * te.Vm / u;
+            CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-4));
+        }
+    }
+    // what make_case refuses, from the models' flags
+    {
+        auto pb = impeller();
+        pb.rows[0].slip = Slip{.model = "nobody"};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].slip = Slip{.distribution = "nobody", .model = "stub"};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].slip = Slip{.distribution = "linear", .model = "stub_rotor"};
+        CHECK_NOTHROW(make_case(pb));
+        pb.rows[0].rpm = 0.;
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        // a model of centrifugal impellers on an axial rotor
+        auto axial = yams::tests::rotor37();
+        axial.rows[0].slip = Slip{.distribution = "linear", .model = "stub_impeller"};
+        CHECK_THROWS_AS(make_case(axial), std::invalid_argument);
+        axial.rows[0].slip = Slip{.distribution = "linear", .model = "stub"};
+        CHECK_NOTHROW(make_case(axial));
+        // outside a model's domain: at the first evaluation
+        auto nan = impeller();
+        nan.rows[0].slip = Slip{.distribution = "linear", .model = "stub_nan"};
+        const auto sc = make_case(nan);
+        REQUIRE(sc.bld_info_lst[0].slip);
+        CHECK_THROWS_AS(sc.bld_info_lst[0].slip(0.5), std::invalid_argument);
+    }
+}
+
+// A slip distribution and an incidence blending of the registry: the slip's angle
+// over the second half of the row only, the incidence over the first
+TEST_CASE("blademodels.weights")
+{
+    using namespace yams::api;
+    register_stubs();
+    auto pb = impeller();
+    auto sigma = [](double l) { return 0.9 - 0.05 * l; };
+    pb.rows[0].slip = Slip{.factor = sigma, .distribution = "linear"};
+    const auto lin = solve(pb);
+    pb.rows[0].slip = Slip{.factor = sigma, .distribution = "stub_late"};
+    pb.options.incidence_blending = "stub_early";
+    const auto res = solve(pb);
+    REQUIRE(lin.status == Status::Converged);
+    REQUIRE(res.status == Status::Converged);
+    const auto &bld = res.solver_case.bld_info_lst[0];
+    CHECK(bld.slip_pitch == doctest::Approx(2. * std::numbers::pi / 12.));
+    CHECK(bld.incidence_pitch == doctest::Approx(2. * std::numbers::pi / 12.));
+    CHECK(!lin.solver_case.bld_info_lst[0].slip_distribution);
+    CHECK(lin.solver_case.bld_info_lst[0].slip_pitch == 0.);
+    const auto &g = *res.solver_case.gi->g, &gl = *lin.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = res.rows[0];
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        const auto &le = g(i_le, j), &te = g(i_te, j);
+        // the same exit as with the linear distribution
+        CHECK(te.Vu == doctest::Approx(sigma(te.l / g(i_te, nj - 1).l) * te.y * te.omg + te.Vm * std::tan(te.k)).epsilon(1e-4));
+        CHECK(te.H - g(i_le - 1, j).H == doctest::Approx(gl(i_te, j).H - gl(i_le - 1, j).H).epsilon(2e-2));
+        const double incidence = le.bet - le.k, slip = te.bet - te.k;
+        for (size_t i = i_le + 1; i < i_te; i++)
+        {
+            CAPTURE(i);
+            const double t = (g(i, j).m - le.m) / (te.m - le.m);
+            const double expected = std::max(0., 1. - 2. * t) * incidence + std::max(0., 2. * t - 1.) * slip;
+            // (within the convergence: the angles are the moved stream line's)
+            CHECK(g(i, j).bet - g(i, j).k == doctest::Approx(expected).epsilon(2e-3));
+            CHECK(yams::slip_weight(g, bld, int(i), int(j)) == doctest::Approx(std::max(0., 2. * t - 1.)));
+            CHECK(yams::incidence_weight(g, bld, int(i), int(j)) == doctest::Approx(std::max(0., 1. - 2. * t)));
+        }
+    }
+
+    // a designed row: the metal angle undoes the model's slip and its distribution
+    auto design = impeller();
+    design.rows[0].metal_angle = nullptr;
+    design.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+    design.rows[0].slip = Slip{.distribution = "stub_late", .model = "stub_flow"};
+    const auto res_design = solve(design);
+    REQUIRE(res_design.status == Status::Converged);
+    auto direct = design;
+    direct.rows[0].design.reset();
+    direct.rows[0].metal_angle = res_design.metal_angles[0];
+    const auto res_direct = solve(direct);
+    REQUIRE(res_direct.status == Status::Converged);
+    const auto &gd = *res_direct.solver_case.gi->g, &gr = *res_design.solver_case.gi->g;
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        CHECK(gd(i_te, j).H - gd(i_le - 1, j).H == doctest::Approx(gr(i_te, j).H - gr(i_le - 1, j).H).epsilon(3e-3));
+    }
+    // a model that takes the metal angle's slope: designed with the linear distribution only
+    design.rows[0].slip = Slip{.distribution = "stub_late", .model = "stub_turning"};
+    CHECK_THROWS_AS(make_case(design), std::invalid_argument);
+    design.rows[0].slip = Slip{.distribution = "linear", .model = "stub_turning"};
+    CHECK_NOTHROW(make_case(design));
+}
+
+// A deviation model of the registry on Rotor 37 (BladeInfo::compute_dev)
+TEST_CASE("blademodels.deviation")
+{
+    register_stubs();
+    auto sc = yams::api::make_case(yams::tests::rotor37());
+    auto &bld = sc.bld_info_lst.front();
+    bld.compute_dev = true;
+    bld.deviation_model = yams::blade_models::deviation("stub_deviation").deviation;
+    yams::curvature_solver(sc);
+    REQUIRE(sc.converged);
+    const auto &g = *sc.gi->g;
+    const auto deg = std::numbers::pi / 180.;
+    for (size_t j = 0; j < g.nCols(); j++)
+    {
+        CAPTURE(j);
+        const auto &le = g(bld.i1, j), &te = g(bld.i2, j);
+        // Rotor 37's angles are negative: the flow less turned than the blade, by
+        // 2 deg + a tenth of the camber
+        const double camber = std::abs(le.k - te.k) / deg;
+        CHECK(te.k - te.bet == doctest::Approx((2. + 0.1 * camber) * deg).epsilon(2e-2));
+    }
+}

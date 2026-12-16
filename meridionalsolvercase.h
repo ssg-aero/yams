@@ -1,4 +1,5 @@
 #pragma once
+#include "blademodels.h"
 #include <string>
 #include <datastorage.h>
 #include <curvaturemethod.h>
@@ -86,6 +87,12 @@ namespace yams
         DIRECT
     };
 
+    /// A weight along a blade row's stream line, as a blade models plugin gives it
+    /// (blademodels.h, yams_weight_model): weight(m, r, n, i, pitch), m and r the
+    /// meridional abscissas and radii of the n points from the leading edge to the
+    /// trailing edge, i the point, pitch the angular width of the passage.
+    using RowWeight = std::function<double(const double *, const double *, int, int, double)>;
+
     template <typename T>
     struct BladeInfo{
         std::string name;
@@ -96,6 +103,11 @@ namespace yams
         T Ksh  = 1.;
         size_t z_{2};
         std::function<T(T)> omg_;
+        /// Deviation at the trailing edge (rad), against the relative span, in DIRECT
+        /// mode: how much less than the blade the flow is turned (positive: less
+        /// turning, negative: more), whatever the signs of the metal angles and of the
+        /// rotation speed (deviation_sign). It grows linearly from the leading edge.
+        /// Set by the solver from a deviation model with compute_dev.
         std::function<T(T)> dev;
         std::function<T(T)> mu;
         MeridionalBladeMode mode = MeridionalBladeMode::DIRECT;
@@ -105,13 +117,48 @@ namespace yams
         std::function<T(T,T)> k;
         std::function<T(T,T)> tb;
         std::function<T(T,T)> eps;
+        /// (for compute_dev's deviation model: the stagger against the relative span, in
+        /// degrees, where the other angles here are in rad; the mean of the edges'
+        /// metal angles when not given)
         std::function<T(T)> gauge;
         std::function<T(T)> max_cam_pos;
         std::function<T(T)> max_thickness;
+        /// The deviation is computed by a model of a blade models plugin
+        /// (blademodels.h), in DIRECT mode: deviation_model, or the plugins' default
+        /// one when it is not given.
         bool compute_dev{false};
+        /// The deviation model of compute_dev: the deviation at the trailing edge
+        /// (deg) of a cascade section (yams::blade_models::deviation(name).deviation)
+        std::function<double(const yams_deviation_input *)> deviation_model;
         /// Slip factor sigma(l) in [0, 1] at the trailing edge (DIRECT mode), l the
         /// relative span: Vu2 = sigma omega r2 + Vm2 tan(k2). None: no slip.
         std::function<T(T)> slip;
+        /// A slip factor that depends on the flow, in place of `slip` when given:
+        /// sigma(l, phi2, k2, dk/dm, sin gamma, r2), l as for `slip`, phi2 = Vm2 /
+        /// |U2| the trailing edge's flow coefficient (Vm2 held for the iteration,
+        /// SolverCase::slip_vm), k2 the metal angle there (rad), dk/dm its slope
+        /// along the stream line (rad/m), sin gamma = dr/dm there and r2 its radius
+        /// (slip_factor). The slip models of a blade models plugin that follow the
+        /// flow (yams::api::make_case sets it from them).
+        std::function<T(T, T, T, T, T, T)> slip_flow;
+        bool has_slip() const { return bool(slip) || bool(slip_flow); }
+        /// How the slip sets in along the row (slip_weight): the share of the
+        /// trailing edge's slip angle at each point, from a blade models plugin
+        /// (yams::blade_models::slip_distribution(name).weight). None, or without
+        /// slip_pitch: the slip angle grows linearly from the leading edge.
+        RowWeight slip_distribution;
+        /// The angular width of the passage between blades at the trailing edge, rad
+        /// (2 pi over the blades there, splitters included), for slip_distribution
+        T slip_pitch{};
+        /// How the incidence fades after the leading edge, in DIRECT mode
+        /// (incidence_weight): the share of the leading edge's incidence left at
+        /// each point, from a blade models plugin
+        /// (yams::blade_models::incidence(name).weight). None: the flow takes the
+        /// metal angle from the first station after the leading edge.
+        RowWeight incidence_blending;
+        /// The angular width of the passage between blades at the leading edge, rad
+        /// (2 pi over the blades there), for incidence_blending
+        T incidence_pitch{};
     };
 
     enum class MeridionalBC
@@ -190,5 +237,23 @@ namespace yams
         /// the whole iteration. Set by curvature_solver.
         std::vector<std::vector<T>> slip_vm;
     };
+
+
+    /// The sign a deviation (BladeInfo::dev, positive: less turning) is added to the
+    /// metal angle with, on a stream line of metal angles k1 at the leading edge and
+    /// k2 at the trailing edge: that of k1 - k2, the flow leaving between the blade's
+    /// outlet direction and its inlet one (a compressor's |beta2| is over |k2|, a
+    /// turbine's under). Without camber (under 1e-9 rad), the sign of k2, as for a
+    /// compressor; 1 for an uncambered blade along the meridional direction.
+    template <typename T>
+    T deviation_sign(T k1, T k2)
+    {
+        const T camber = k1 - k2, tol = 1e-9;
+        if (camber > tol)
+            return 1;
+        if (camber < -tol)
+            return -1;
+        return k2 < 0 ? -1 : 1;
+    }
 
 }

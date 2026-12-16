@@ -341,6 +341,72 @@ namespace yams
         integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
     }
 
+    /// A plugin's weight (RowWeight) at station i of stream line j, in the row of
+    /// stations i1 to i2: the stream line's meridional abscissas and radii through
+    /// the row are handed over.
+    template <typename T>
+    T row_weight(const RowWeight &weight, const MeridionalGrid<T> &g, int i, int i1, int i2, int j, T pitch)
+    {
+        thread_local std::vector<double> m, r;
+        const int n = i2 - i1 + 1;
+        m.resize(n);
+        r.resize(n);
+        for (int k = 0; k < n; k++)
+        {
+            m[k] = g(i1 + k, j).m;
+            r[k] = g(i1 + k, j).y;
+        }
+        return T(weight(m.data(), r.data(), n, i - i1, double(pitch)));
+    }
+
+    /// The share of a row's slip angle (BladeInfo::slip) at station i of stream line
+    /// j: the row's distribution (BladeInfo::slip_distribution, with the passage's
+    /// angular width at the trailing edge, BladeInfo::slip_pitch), from a blade
+    /// models plugin; without one, or without pitch, linear from the leading edge,
+    /// as the deviation.
+    template <typename T>
+    T slip_weight(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int i, int j)
+    {
+        const int i1 = bld.i1, i2 = bld.i2;
+        if (!bld.slip_distribution || !(bld.slip_pitch > 0))
+            return (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
+        return row_weight(bld.slip_distribution, g, i, i1, i2, j, bld.slip_pitch);
+    }
+
+    /// The slip factor of blade row `bld` on stream line j, for a trailing edge Vm
+    /// of vm2: BladeInfo::slip_flow with the trailing edge's flow coefficient and
+    /// the metal angle's slope there (one sided, from the station before), or
+    /// BladeInfo::slip.
+    template <typename T>
+    T slip_factor(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int j, T vm2)
+    {
+        const int i2 = bld.i2;
+        const auto &te = g(i2, j);
+        const T l = te.l / g(i2, g.nCols() - 1).l;
+        if (!bld.slip_flow)
+            return bld.slip(l);
+        const auto &b = g(i2 - 1, j);
+        const T dm = te.m - b.m, u2 = std::abs(te.y * te.omg);
+        return bld.slip_flow(l, u2 > 0 ? vm2 / u2 : T{}, te.k, dm > 0 ? (te.k - b.k) / dm : T{},
+                             dm > 0 ? (te.y - b.y) / dm : T{}, te.y);
+    }
+
+    /// The share of a row's incidence (the flow's angle at the leading edge less the
+    /// metal's) left in the flow's angle at station i of stream line j: 1 at the
+    /// leading edge, then the row's blending (BladeInfo::incidence_blending, with
+    /// the passage's angular width at the leading edge, BladeInfo::incidence_pitch),
+    /// from a blade models plugin; without one, 0: the flow on the blade from the
+    /// first station after the leading edge.
+    template <typename T>
+    T incidence_weight(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int i, int j)
+    {
+        if (i <= bld.i1)
+            return 1;
+        if (!bld.incidence_blending)
+            return 0;
+        return row_weight(bld.incidence_blending, g, i, bld.i1, bld.i2, j, bld.incidence_pitch);
+    }
+
     template <typename T>
     auto eq_massflow_blade_direct(T vmi, SolverCase<T> &solver_case, int i, int i1, int i2, bool integrate) -> void
     {
@@ -369,12 +435,11 @@ namespace yams
                 const T w = (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
                 if(bld && bld->dev)
                 {
+                    // BladeInfo::dev is how much less than the blade the flow is
+                    // turned: applied against the camber, whatever the signs of the
+                    // angles and of the rotation speed
                     dev = bld->dev(g(i, j).l / g(i, nj - 1).l);
-                    dev *= w;
-                }
-                if(g(i, j).omg>0.)
-                {
-                    dev = -dev;
+                    dev *= w * deviation_sign(g(i1, j).k, g(i2, j).k);
                 }
                 g(i, j).bet = g(i, j).k + dev; 
                 // slip: the trailing edge's angle for Vu2 = sigma omega r2 + Vm2 tan(k2),
@@ -382,22 +447,28 @@ namespace yams
                 // for the whole iteration (SolverCase::slip_vm): read live, it moved
                 // with the trailing edge's own mass flow balance, and the slip's
                 // angle at that station chased the Vm it was solving for. Its
-                // deviation from k2 taken through the row as the deviation above (the
+                // deviation from k2 taken through the row by slip_weight: near the
+                // trailing edge (BladeInfo::slip_distribution) or as the deviation above (the
                 // loading inside the row changes, not the exit). Capped at 80 deg as
                 // the leading edge's angle: where Vm2 is so low that the cap holds
                 // (a stream line at the Vm floor), Vu2 is above sigma U2 + Vm2 tan(k2).
-                if (bld && bld->slip)
+                if (bld && bld->has_slip())
                 {
                     const auto &te = g(i2, j);
                     const auto &held = solver_case.slip_vm;
                     const T vm2 = size_t(iB) < held.size() && size_t(j) < held[iB].size() ? held[iB][j] : te.Vm;
                     if (vm2 > 0.)
                     {
-                        const T sigma = bld->slip(te.l / g(i2, nj - 1).l);
+                        const T sigma = slip_factor(g, *bld, j, vm2);
                         const T bet2 = cap_angle(atan(tan(te.k) - (1. - sigma) * te.y * te.omg / vm2));
-                        g(i, j).bet += w * (bet2 - te.k);
+                        g(i, j).bet += slip_weight(g, *bld, i, j) * (bet2 - te.k);
                     }
                 }
+                // incidence: the leading edge's flow angle against the metal's, fading
+                // after it as the row's blending has it (the blade partly transparent there,
+                // in place of all the turning to the metal angle at the first station)
+                if (bld && bld->incidence_blending)
+                    g(i, j).bet += incidence_weight(g, *bld, i, j) * (g(i1, j).bet - g(i1, j).k);
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
             compute_gas_properties(solver_case,i); // needed for span grad
@@ -423,6 +494,8 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm); // <- lag from previous
             }
+            compute_gas_properties(solver_case,i); // needed for span grad
+            eval_span_grad(solver_case,i);
             integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
         }
         else
@@ -434,6 +507,8 @@ namespace yams
                 auto bet_in  = g(i1, j).bet;
                 g(i, j).bet = bet_in *(1.-m_rel_loc) + bet_out(l_rel) * m_rel_loc;
             }
+            compute_gas_properties(solver_case,i); // needed for span grad
+            eval_span_grad(solver_case,i);
             integrate_RK2_vm_sheet(vmi, i, gi, eq_bet, integrate);
             for (auto j = 0; j < nj; j++)
             {
@@ -496,9 +571,16 @@ namespace yams
             for (auto j = 0; j < nj; j++)
             {
                 auto m_rel_loc = (g(i, j).m - g(i1, j).m) / (g(i2, j   ).m - g(i1, j).m);
-                auto l_rel     = (g(i, j).l - g(i , 0).l) / (g(i , nj-1).l - g(i , 0).l);
-                auto phi_out =f_psi(l_rel);
-                g(i, j).Vu = g(i1, j).Vu + m_rel_loc * phi_out * g(i, j).y * g(i, j).omg;
+                // Vu2 = Vu1 + psi U2 at the trailing edge, r Vu linear along the stream
+                // line in between: the work grows evenly through the row at every
+                // height. (Vu1 + m psi omega r, the local radius, is the same on an
+                // axial row; on a centrifugal one it loads the shroud long before the
+                // hub, whose stream tube stagnates in the inducer.)
+                const auto &le = g(i1, j), &te = g(i2, j);
+                auto l_rel_te  = (te.l - g(i2, 0).l) / (g(i2, nj-1).l - g(i2, 0).l);
+                auto rVu_te = te.y * (le.Vu + f_psi(l_rel_te) * te.y * te.omg);
+                auto rVu = le.y * le.Vu + m_rel_loc * (rVu_te - le.y * le.Vu);
+                g(i, j).Vu = g(i, j).y > 0. ? rVu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
             }
             compute_gas_properties(solver_case,i);// needed for span grad
@@ -788,7 +870,7 @@ namespace yams
         // eq_massflow is not a pure function of vmi: each call starts from the
         // station's state the last one left (gas properties, the lagged flow
         // angle). Where that state weighs (downstream of a trailing edge with a
-        // large slip, Wiesner's at sigma 0.16), the slope can be noise of any sign
+        // large slip, sigma 0.16), the slope can be noise of any sign
         // and size, and the steps flew to the bounds and cycled there for all of
         // max_count: the station kept a fraction of its mass flow, and the run
         // diverged a few iterations later. A station the plain secant leaves
@@ -1228,7 +1310,7 @@ namespace yams
           // the slip's trailing edge Vm, held for the iteration
           solver_case.slip_vm.assign(solver_case.bld_info_lst.size(), {});
           for (size_t b = 0; b < solver_case.bld_info_lst.size(); b++)
-              if (const auto &bld = solver_case.bld_info_lst[b]; bld.slip)
+              if (const auto &bld = solver_case.bld_info_lst[b]; bld.has_slip())
                   for (size_t j = 0; j < nj; j++)
                       solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
           try

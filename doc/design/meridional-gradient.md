@@ -299,7 +299,7 @@ on mesurait :
 
 ### 4.5 Défaut `Auto` : avant / après
 
-Avant : `fix/relaxation-stations` (2231fe1, sans les termes ; 7ecc7f8 ne change rien sans glissement, et Vu au BF du centrifuge avec Wiesner de 1e-5 en relatif). Après : `Auto`.
+Avant : `fix/relaxation-stations` (2231fe1, sans les termes ; 7ecc7f8 ne change rien sans glissement, et Vu au BF du centrifuge avec modèle de glissement de 1e-5 en relatif). Après : `Auto`.
 
 Diffuseur radial à stations obliques (`oblique_diffuser`), erreur max. de ρ·Vm·r :
 
@@ -312,7 +312,7 @@ Diffuseur radial à stations obliques (`oblique_diffuser`), erreur max. de ρ·V
 
 L'avertissement « stations obliques » disparaît (cos au-dessus de 0,5).
 
-Centrifuge de tbf avec Wiesner (`centrifugal_problem`, moyennes sur les lignes de
+Centrifuge de tbf avec un modèle de glissement (`centrifugal_problem`, moyennes sur les lignes de
 courant ; avant, chaque cas avertissait de stations obliques, plus après) :
 
 | Cas | Itérations | Pt2/Pt1 | Tt2/Tt1 | Vm sortie (mi-hauteur) |
@@ -407,7 +407,7 @@ Mesures en clang -O3, `max_geom` = 8000.
 
 (*) Depuis que `compute_vm_distribution` résout de nouveau, avec un encadrement, une
 station que sa sécante laisse non résolue (radial-channel.md § 2.8, cas
-`wiesner_warning`), `On` y diverge plus tard et selon le build : à 596, 918 ou 2257
+un cas de glissement à r1/r2 = 0,98), `On` y diverge plus tard et selon le build : à 596, 918 ou 2257
 itérations (clang -O0, -O3 -ffp-contract=off, -O3), au lieu de 270 à 340 avant. À 61
 stations, la divergence tombe à 234 itérations sur les trois builds (208 avant). Les
 deux lignes à r0 = 0,05 ne bougent pas, à une itération près (204 avant pour `On` à 51

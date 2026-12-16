@@ -10,7 +10,6 @@
 #include <numbers>
 #include <vector>
 #include <diffop.h>
-#include <correlationscax.h>
 namespace yams
 {
     template <typename T>
@@ -371,25 +370,31 @@ namespace yams
                 }
             }
             // compute effective deviation
-            if(bld_info.compute_dev && correlation)
+            // (in DIRECT mode only: a designed row has no metal angle yet)
+            if(bld_info.compute_dev && correlation && bld_info.mode == MeridionalBladeMode::DIRECT)
             {
                 auto i1 = bld_info.i1;
                 auto i2 = bld_info.i2;
                 std::vector<T> dev(nj), v(nj);
+                // the row's deviation model, or the plugins' default one (throws
+                // without any: blademodels.h)
+                const auto model = bld_info.deviation_model ? bld_info.deviation_model
+                                                            : std::function<double(const yams_deviation_input *)>(blade_models::deviation().deviation);
                 for (size_t j{}; j < nj; j++)
                 {
                     auto v_ = (g(i2, j).l - g(i2, 0).l) / (g(i2, nj - 1).l - g(i2, 0).l);
                     auto k1 = g(i1, j).k * deg;
                     auto k2 = g(i2, j).k * deg;
                     auto gam = bld_info.gauge ? bld_info.gauge(v_) : 0.5 * (k1 + k2);
-                    auto sng = gbs::sgn(gam);
+                    // (not sgn: a blade without stagger would lose its angles)
+                    const T sng = gam < 0 ? -1 : 1;
                     k1 *= sng;
                     k2 *= sng;
                     gam*= sng;
                     auto b1 = std::max<T>(0,g(i1, j).bet * deg * sng);
                     auto th = k1 - k2;
                     auto cax = g(i2, j).m - g(i1, j).m;
-                    auto c = cax / std::cos(gam);
+                    auto c = cax / std::cos(gam / deg); // gam is in degrees, as k1 and k2 here
                     auto s = g(i2, j).y * 2 * std::numbers::pi_v<T> / bld_info.z_;
                     auto sig = c / s;
                     auto a = bld_info.max_cam_pos ? bld_info.max_cam_pos(v_) : 0.44;
@@ -398,7 +403,18 @@ namespace yams
                     auto Vm2 = g(i2, j).Vm;
                     auto Ksh = bld_info.Ksh;
                     v[j] = v_;
-                    dev[j] = dev_cmp_ax(b1, k1, sig, th, gam, a, c, tb, Vm1, Vm2, Ksh) / deg * sng;
+                    // The model's deviation adds to the trailing edge's angle
+                    // counted with the stagger: beta2 = k2 + sng d. The solver adds
+                    // deviation_sign(k1, k2) dev (BladeInfo::dev, positive for less
+                    // turning): the same for a camber of the stagger's sign, a
+                    // compressor's section; for the other sign and across no camber,
+                    // dev takes the sign that keeps the model's angle.
+                    const yams_deviation_input in{double(b1), double(k1), double(sig), double(th), double(gam), double(a),
+                                                  double(c), double(tb), double(Vm1), double(Vm2), double(Ksh)};
+                    const double d = model(&in);
+                    if (!std::isfinite(d))
+                        throw std::invalid_argument("yams: blade row " + bld_info.name + "'s deviation model gave no deviation");
+                    dev[j] = sng * deviation_sign(g(i1, j).k, g(i2, j).k) * T(d) / deg;
                 }
                 gbs::BSCfunction<T> f_dev = gbs::interpolate(dev, v, 1);
                 bld_info.dev = f_dev;
