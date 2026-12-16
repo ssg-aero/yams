@@ -60,6 +60,9 @@ namespace yams
         return Ksh * Ktd * d_opt_10(sig, b1) + slope_param(m10, b1, sig) * th;
     }
 
+    /// Slope of the deviation with the incidence at the reference incidence (Aungier
+    /// eq. 6-76, NASA SP-36 fig. 177). b1 (deg) is the inlet angle of that reference
+    /// incidence, not the actual one: the deviation is then linear in the incidence.
     auto d_d_opt_q_d_i(auto sig, auto b1)
     {
         return (1 + (sig + 0.25 * std::pow(sig, 4)) * std::pow((b1 / 53), 2.5)) / std::exp(3.1 * sig);
@@ -68,9 +71,10 @@ namespace yams
     /// Deviation off design (deg): the reference one, the incidence's effect and that
     /// of the meridional velocity ratio (Aungier), 10 (1 - Vm2 / Vm1). Without an
     /// inlet meridional velocity (a case not initialised yet) that last term is left out.
-    auto d(auto d_opt, auto sig, auto b1, auto i, auto i_opt, auto Vm1, auto Vm2)
+    /// b1_opt (deg) is the inlet angle of the reference incidence (Aungier eq. 6-77).
+    auto d(auto d_opt, auto sig, auto b1_opt, auto i, auto i_opt, auto Vm1, auto Vm2)
     {
-        auto slope_ = d_d_opt_q_d_i(sig, b1);
+        auto slope_ = d_d_opt_q_d_i(sig, b1_opt);
         auto d_ = d_opt + slope_ * (i - i_opt);
         if (Vm1 > 0 && std::isfinite(Vm2 / Vm1))
             d_ += 10 * (1 - Vm2 / Vm1);
@@ -105,7 +109,7 @@ namespace yams
         auto i1_opt_lieblein = b1_opt - k1;
 
         auto d2_opt = d_opt(sig12, b1_opt, th12, Ktd(tb12, c12), Ksh, m10_naca65);
-        auto d2 = d(d2_opt, sig12, b1, b1 - k1, i1_opt_lieblein, Vm1, Vm2);
+        auto d2 = d(d2_opt, sig12, b1_opt, b1 - k1, i1_opt_lieblein, Vm1, Vm2);
 
         return d2;
     }

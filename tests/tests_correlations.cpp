@@ -65,9 +65,14 @@ TEST_CASE("correlations.dev_cmp_ax")
     CHECK(d_ref > 6.);
     CHECK(d_ref < 11.);
     CHECK(yams::dev_cmp_ax(b1_opt, k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref).epsilon(1e-6));
-    // more incidence, more deviation, by the slope d(delta)/di
-    const double slope = yams::d_d_opt_q_d_i(sig, b1_opt + 5.);
+    // more incidence, more deviation, by the slope d(delta)/di taken at the reference
+    // inlet angle (Aungier eq. 6-76 and 6-77): linear in the incidence, on both sides
+    const double slope = yams::d_d_opt_q_d_i(sig, b1_opt);
+    // eq. 6-76 at sigma = 1 and beta1 = 53 deg: (1 + 1.25) / exp(3.1)
+    CHECK(yams::d_d_opt_q_d_i(1., 53.) == doctest::Approx(2.25 / std::exp(3.1)).epsilon(1e-12));
     CHECK(yams::dev_cmp_ax(b1_opt + 5., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref + 5. * slope).epsilon(1e-6));
+    CHECK(yams::dev_cmp_ax(b1_opt - 5., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref - 5. * slope).epsilon(1e-6));
+    CHECK(yams::dev_cmp_ax(b1_opt + 10., k1, sig, th, g, a, c, tb, 100., 100.) == doctest::Approx(d_ref + 10. * slope).epsilon(1e-6));
     // a meridional velocity that decreases through the row: 10 (1 - Vm2 / Vm1)
     CHECK(yams::dev_cmp_ax(b1_opt, k1, sig, th, g, a, c, tb, 100., 90.) == doctest::Approx(d_ref + 1.).epsilon(1e-6));
     // no meridional velocity yet (the solver's first call): no such term

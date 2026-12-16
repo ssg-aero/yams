@@ -479,8 +479,17 @@ double effective_blade_count(const BladeRow &row);
     lignes de courant de 1 % de la hauteur change l'angle lu de 1,5°. **Loi de
     charge à revoir avant un dessin réel** (répartition de r·Vu le long de m
     donnée par l'utilisateur, par exemple).
-  - restent ouverts : pente dδ/di de Lieblein évaluée à l'angle d'entrée réel
-    (Aungier : à vérifier) ; plafond de 80° non inversé en conception ; liaisons
+  - pente dδ/di de Lieblein : vérifiée dans Aungier (Axial-Flow Compressors,
+    éq. 6-76 et 6-77, d'après NASA SP-36). C'est la pente *au point de
+    référence*, (∂δ/∂i)\*, et la déviation est linéaire en incidence : β1 y est
+    l'angle d'entrée de l'incidence de référence, non l'angle réel. Corrigé
+    dans `dev_cmp_ax` (écart de quelques centièmes de degré aux incidences
+    usuelles). Les autres formules du chapitre 6 codées (6-10 à 6-15, 6-19 à
+    6-22, 6-24, 6-25, terme 10 (1 − Wm2/Wm1)) sont conformes. Non codés : la
+    pente m des cambrures en arc de cercle (6-23, seule la NACA 65 est
+    utilisée), Howell modifié (6-26) pour les aubes directrices d'entrée, et
+    leur absence d'effet d'incidence.
+  - restent ouverts : plafond de 80° non inversé en conception ; liaisons
     Python sans `slip_flow`, `slip_distribution`, `slip_pitch`,
     `incidence_pitch` ; pas d'aller-retour vérifié en compressible (le dessin du
     gabarit y finit en `FlowReversal`).
