@@ -2266,6 +2266,79 @@ TEST_CASE("meridionalapi.qiu_slip")
     }
 }
 
+// Aungier's slip (Centrifugal Compressors, 2000, eq. 4-7 to 4-10): Wiesner's with
+// the stream line's slope and his own radius ratio correction
+TEST_CASE("meridionalapi.aungier_slip")
+{
+    using namespace yams::api;
+    const auto deg = std::numbers::pi / 180.;
+    // under the limiting radius ratio and radial: Wiesner's value
+    CHECK(aungier_slip(30. * deg, 12., 1., 0.5, 1.) == doctest::Approx(1. - std::sqrt(std::cos(30. * deg)) / std::pow(12., 0.7)).epsilon(1e-12));
+    CHECK(aungier_slip(30. * deg, 12., 1., 0.5, 1.) == doctest::Approx(wiesner_slip(30. * deg, 12., 0.5, 1.)).epsilon(1e-12));
+    // over it, the book's equations worked by hand: eps_lim = 0.663 at 30 deg of
+    // backsweep and 12 blades (Wiesner's: 0.555), the exponent sqrt(60 / 10)
+    CHECK(aungier_slip(30. * deg, 12., 1., 0.7, 1.) == doctest::Approx(0.8328315).epsilon(1e-6));
+    CHECK(aungier_slip(30. * deg, 12., 1., 0.8, 1.) == doctest::Approx(0.7443155).epsilon(1e-6));
+    CHECK(aungier_slip(30. * deg, 12., 1., 0.8, 1.) > wiesner_slip(30. * deg, 12., 0.8, 1.) + 0.04);
+    // radial blades: Wiesner's exponent, 3, from another limit
+    CHECK(aungier_slip(0., 12., 1., 0.8, 1.) == doctest::Approx(0.6897985).epsilon(1e-6));
+    // sigma under sigma*: corrected from r1 / r2 = 0 (3 blades, 60 deg)
+    CHECK(aungier_slip(60. * deg, 3., 1., 0.3, 1.) == doctest::Approx(0.6722821).epsilon(1e-6));
+    // a mixed flow exit: the slip in proportion of the slope's sine, and the limit
+    // further; an axial one, none
+    CHECK(1. - aungier_slip(30. * deg, 12., 0.5, 0.5, 1.) == doctest::Approx(0.5 * (1. - aungier_slip(30. * deg, 12., 1., 0.5, 1.))).epsilon(1e-12));
+    CHECK(aungier_slip(30. * deg, 12., 0.5, 0.8, 1.) == doctest::Approx(0.9182837).epsilon(1e-6));
+    CHECK(aungier_slip(30. * deg, 12., 0., 0.8, 1.) == 1.);
+    // in [0, 1] and decreasing with the radius ratio
+    for (double kappa : {0., 0.5, 1., 1.5, 1.5707})
+        for (double z : {1., 3., 12., 40.})
+            for (double slope : {0.2, 1.})
+            {
+                double last = 1.;
+                for (double ratio = 0.05; ratio < 1.; ratio += 0.05)
+                {
+                    const double sg = aungier_slip(kappa, z, slope, ratio, 1.);
+                    CHECK(sg >= 0.);
+                    CHECK(sg <= last + 1e-12);
+                    last = sg;
+                }
+            }
+    CHECK_THROWS_AS(aungier_slip(0.5, 12., 1., 0.05, 0.05), std::invalid_argument);
+    CHECK_THROWS_AS(aungier_slip(0.5, 0., 1., 0.02, 0.05), std::invalid_argument);
+
+    // The centrifugal impeller in DIRECT mode: sigma per stream line, with the
+    // slope of the flow's stream line at the trailing edge. Its exit is radial
+    // (slope over 0.999) and its radius ratio under both limits: 0.8366 to 0.8367
+    // against Wiesner's 0.8366, the wiring more than the model
+    auto pb = yams::tests::centrifugal_problem();
+    pb.rows[0].rpm = 80000.;
+    pb.inlet.vm_mean = 85.;
+    pb.options.compressible = false;
+    pb.rows[0].slip = Slip{.model = SlipModel::Aungier};
+    const auto res = solve(pb);
+    REQUIRE(res.status == Status::Converged);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = res.rows[0];
+    auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        const auto &te = g(i_te, j), &b = g(i_te - 1, j);
+        const double sigma = aungier_slip(std::abs(te.k), 12., (te.y - b.y) / (te.m - b.m), rms(i_le), rms(i_te));
+        CHECK(te.Vu == doctest::Approx(sigma * te.y * te.omg + te.Vm * std::tan(te.k)).epsilon(1e-4));
+        // never more slip than Wiesner's
+        CHECK(sigma >= wiesner_slip(std::abs(te.k), 12., rms(i_le), rms(i_te)) - 1e-12);
+        CHECK(sigma < 0.95);
+    }
+    // not centrifugal: refused as Wiesner's
+    {
+        auto axial = annulus_rotor();
+        axial.rows[0].slip = Slip{.model = SlipModel::Aungier};
+        CHECK_THROWS_AS(make_case(axial), std::invalid_argument);
+    }
+}
+
 TEST_CASE("meridionalapi.incidence_blending")
 {
     // Casey and Robinson's inlet blending factor: (1 - x)^3 over one blade pitch of

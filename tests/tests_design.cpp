@@ -271,6 +271,51 @@ TEST_CASE("design.api_qiu_slip")
     }
 }
 
+// Aungier's slip on a designed row: sigma from the angle found and the slope of
+// the design's stream line; the angle given back makes the design's flow again.
+TEST_CASE("design.api_aungier_slip")
+{
+    using namespace yams::api;
+    const double omega = 80000. * std::numbers::pi / 30.;
+    auto psi = [](double l) { return 0.7 - 0.05 * l; };
+    const auto pb = designed_impeller({.work_coefficient = psi}, Slip{.model = SlipModel::Aungier});
+    auto res = solve(pb);
+    REQUIRE(res.status == Status::Converged);
+    const auto &bld = res.solver_case.bld_info_lst.front();
+    CHECK(bld.mode == yams::MeridionalBladeMode::DIRECT);
+    REQUIRE(bld.slip);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t nj = g.nCols();
+    const auto [i_le, i_te] = res.rows[0];
+    auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+    std::vector<double> work;
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        const auto &te = g(i_te, j), &b = g(i_te - 1, j);
+        const double l = te.l / g(i_te, nj - 1).l, u = omega * te.y;
+        work.push_back(te.H - g(i_le - 1, j).H);
+        const double sigma = bld.slip(l);
+        CHECK(sigma == doctest::Approx(aungier_slip(std::abs(te.k), 12., (te.y - b.y) / (te.m - b.m), rms(i_le), rms(i_te))).epsilon(1e-9));
+        CHECK(te.Vu == doctest::Approx(sigma * u + te.Vm * std::tan(te.k)).epsilon(1e-9));
+        CHECK(te.H - g(i_le - 1, j).H == doctest::Approx(psi(l) * u * u).epsilon(1e-6));
+    }
+    CHECK(res.warnings.empty());
+    REQUIRE(res.metal_angles.size() == 1);
+    auto direct = pb;
+    direct.rows[0].design.reset();
+    direct.rows[0].metal_angle = res.metal_angles[0];
+    const auto res_d = solve(direct);
+    REQUIRE(res_d.status == Status::Converged);
+    const auto &gd = *res_d.solver_case.gi->g;
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        // (2.4e-4 at most)
+        CHECK(gd(i_te, j).H - gd(i_le - 1, j).H == doctest::Approx(work[j]).epsilon(1e-3));
+    }
+}
+
 TEST_CASE("design.api_beta_out")
 {
     const auto deg = std::numbers::pi / 180.;

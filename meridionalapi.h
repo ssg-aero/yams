@@ -66,6 +66,11 @@ namespace yams::api
         /// changing with the flow; per stream line. Its blade count is the exit's,
         /// blade_count + splitter_count, whatever the splitters' length.
         Qiu,
+        /// Aungier (Centrifugal Compressors, 2000, 4.1), aungier_slip: Wiesner's
+        /// with the stream line's slope at the trailing edge (less slip on a mixed
+        /// flow impeller) and his own correction for the row's radius ratio; per
+        /// stream line. Centrifugal impellers only, as Wiesner's.
+        Aungier,
     };
 
     struct Slip
@@ -91,7 +96,7 @@ namespace yams::api
         /// 2026-12-15).
         SlipDistribution distribution{SlipDistribution::CaseyRobinson};
         /// The model that gives sigma when `factor` is not given. Qiu's, unlike
-        /// Wiesner's, is not refused on a row that is not centrifugal.
+        /// Wiesner's and Aungier's, is not refused on a row that is not centrifugal.
         SlipModel model{SlipModel::Wiesner};
         /// The blades' thickness at the trailing edge, m, for Qiu's model: it takes
         /// its share of the pitch off the model's shape factor (qiu_slip; a tenth
@@ -174,6 +179,49 @@ namespace yams::api
         // eps < ratio < 1: x in ]0, 1[, even when eps tends to 1 (kappa2 to 90 deg)
         const double x = (ratio - eps) / (1. - eps);
         return std::clamp(sigma * (1. - x * x * x), 0., 1.);
+    }
+
+    /// Aungier's slip factor (Centrifugal Compressors: A Strategy for Aerodynamic
+    /// Design and Analysis, 2000, eq. 4-7 to 4-10), Wiesner's with the stream line's
+    /// slope and another fit of Busemann's radius ratio effect:
+    ///   sigma = 1 - sqrt(cos kappa2) sin(alpha_c2) / Z^0.7
+    /// kappa2 the trailing edge's metal angle from the meridional direction (rad;
+    /// Aungier's beta2, from the tangent, is 90 deg - kappa2), sin_slope =
+    /// sin(alpha_c2) = dr/dm the sine of the stream line's angle with the axis at the
+    /// trailing edge (1 radial; held in [0, 1]), Z the blade count (with splitters,
+    /// eq. 4-11: effective_blade_count). Over the limiting radius ratio
+    ///   eps_lim = (sigma - sigma*) / (1 - sigma*), sigma* = sin(19 deg + 0.2 beta2)
+    /// sigma is corrected: sigma (1 - ((r1 / r2 - eps_lim) / (1 - eps_lim))^sqrt(beta2 / 10)),
+    /// beta2 in degrees (the exponent is Wiesner's 3 for radial blades).
+    /// The factor multiplies the slip velocity over U2 here, Cu2 = Cu2_inf -
+    /// (1 - sigma) U2, as Wiesner's; Aungier's work equation (4-5) has
+    /// Cu2 = sigma Cu2_inf, the same only for radial blades or without flow.
+    /// The result is in [0, 1].
+    /// @throw std::invalid_argument unless 0 < r1 < r2 and z >= 1
+    inline double aungier_slip(double kappa2, double z, double sin_slope, double r1, double r2)
+    {
+        if (!(r1 > 0. && r1 < r2) || !(z >= 1.))
+            throw std::invalid_argument("yams: Aungier's slip is a model of centrifugal impellers (0 < r1 < r2, at least one blade): give the slip factor instead");
+        const double c = std::clamp(std::cos(kappa2), 0., 1.);
+        const double sigma = std::clamp(1. - std::sqrt(c) * std::clamp(sin_slope, 0., 1.) / std::pow(z, 0.7), 0., 1.);
+        // beta2 from the tangent, degrees, in [0, 90]
+        const double beta2 = std::asin(c) * 180. / std::numbers::pi;
+        const double sigma_star = std::sin((19. + 0.2 * beta2) * std::numbers::pi / 180.);
+        // (sigma under sigma*: corrected from r1 / r2 = 0)
+        const double eps = std::max(0., (sigma - sigma_star) / (1. - sigma_star));
+        const double ratio = r1 / r2;
+        if (ratio <= eps)
+            return sigma;
+        const double x = (ratio - eps) / (1. - eps);
+        return std::clamp(sigma * (1. - std::pow(x, std::sqrt(beta2 / 10.))), 0., 1.);
+    }
+
+    /// Aungier's slip (aungier_slip) as BladeInfo::slip_flow takes it: the stream
+    /// line's slope at the trailing edge follows the flow.
+    inline auto aungier_slip_flow(double z, double r1, double r2)
+    {
+        return [z, r1, r2](double, double, double k2, double, double sin_gamma, double)
+        { return aungier_slip(std::abs(k2), z, sin_gamma, r1, r2); };
     }
 
     /// What a blade row is designed for (BladeRow::design), in place of its metal
@@ -1790,7 +1838,7 @@ namespace yams::api
                     if (!centrifugal && !row.slip->centrifugal_only && !qiu)
                         throw std::invalid_argument("yams: blade row " + row.name +
                                                     " is not centrifugal (r1 = " + std::to_string(r1) + ", r2 = " + std::to_string(r2) +
-                                                    "): Wiesner's slip is a model of centrifugal impellers, give the slip factor "
+                                                    "): Wiesner's and Aungier's slips are models of centrifugal impellers, give the slip factor "
                                                     "instead, or Slip::centrifugal_only for no slip there");
                     // not clearly centrifugal with centrifugal_only: no slip (solve warns)
                     // (a designed row has no metal angle yet: design_to_direct sets its
@@ -1799,6 +1847,8 @@ namespace yams::api
                     {
                         if (qiu)
                             b.slip_flow = qiu_slip_flow(double(row.blade_count + row.splitter_count), row.rpm, row.slip->trailing_edge_thickness);
+                        else if (row.slip->model == SlipModel::Aungier)
+                            b.slip_flow = aungier_slip_flow(z, r1, r2);
                         else
                             b.slip = [k = row.metal_angle, z, r1, r2](double l)
                             { return wiesner_slip(std::abs(k(1., l)), z, r1, r2); };
@@ -2098,17 +2148,25 @@ namespace yams::api
                 }
                 // sigma and k2 together: sigma changes little with k2 (as the square
                 // root of its cosine), a fixed point converges in a few steps
+                // (Aungier: with the slope of the design's stream line at the edge)
+                const auto &before = g(bld.i2 - 1, j);
+                const double dm_te = te.m - before.m;
+                auto model = [&, aungier = row.slip->model == SlipModel::Aungier](double k)
+                {
+                    return aungier ? aungier_slip(std::abs(k), z, dm_te > 0. ? (te.y - before.y) / dm_te : 1., ratio, 1.)
+                                   : wiesner_slip(std::abs(k), z, ratio, 1.);
+                };
                 double k2 = te.bet;
                 for (int it = 0; it < 100; it++)
                 {
-                    sigma[j] = wiesner_slip(std::abs(k2), z, ratio, 1.);
+                    sigma[j] = model(k2);
                     const double k2_new = te.Vm > 0. ? std::atan(std::tan(te.bet) + (1. - sigma[j]) * te.y * te.omg / te.Vm) : te.bet;
                     const bool done = std::abs(k2_new - k2) < 1e-13;
                     k2 = k2_new;
                     if (done)
                         break;
                 }
-                sigma[j] = wiesner_slip(std::abs(k2), z, ratio, 1.);
+                sigma[j] = model(k2);
             }
             // linear between the stream lines
             bld.slip = [l, sigma](double x)
@@ -2431,11 +2489,11 @@ namespace yams::api
                         res.warnings.push_back(std::format(
                             "blade row {}: not centrifugal (r1 / r2 = {:.3f}, over {}): no slip there (Slip::centrifugal_only)",
                             pb.rows[r].name, ratio, wiesner_ratio_warning));
-                    else if (ratio > wiesner_ratio_warning && pb.rows[r].slip->model == SlipModel::Wiesner)
+                    else if (ratio > wiesner_ratio_warning && pb.rows[r].slip->model != SlipModel::Qiu)
                         res.warnings.push_back(std::format(
-                            "blade row {}: Wiesner's slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
+                            "blade row {}: {}'s slip at r1 / r2 = {:.3f}, over {}, outside the impellers it was fitted on "
                             "(sigma falls to 0 as r1 / r2 goes to 1): give the slip factor",
-                            pb.rows[r].name, ratio, wiesner_ratio_warning));
+                            pb.rows[r].name, pb.rows[r].slip->model == SlipModel::Aungier ? "Aungier" : "Wiesner", ratio, wiesner_ratio_warning));
                 }
         }
         if (res.floor_points > 0)

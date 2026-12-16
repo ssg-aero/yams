@@ -680,7 +680,23 @@ double effective_blade_count(const BladeRow &row);
 
 #### Comparaison avec Aungier (Centrifugal Compressors, 2000, § 4.1 et 12.6)
 
-Lu pour le glissement ; rien n'est codé d'après lui à ce stade.
+Lu pour le glissement. Codé ensuite comme modèle distinct,
+`SlipModel::Aungier` (`aungier_slip`) : la formule de base avec sin αC2, son
+rapport limite et son exposant ; Wiesner et la définition de σ du code restent
+inchangés.
+
+- En direct, la pente est celle de la ligne de courant du calcul au bord de
+  fuite (`BladeInfo::slip_flow`, `aungier_slip_flow`) ; en conception, celle
+  de l'écoulement dessiné, σ étant ensuite figé par ligne de courant
+  (`design_to_direct`, point fixe comme pour Wiesner).
+- Mêmes garde-fous que Wiesner : rangée centrifuge seulement, avertissement
+  au-delà de r1/r2 = 0,9, `centrifugal_only`.
+- Sur le gabarit centrifuge (sortie radiale, 12 aubes, rapport de rayons sous
+  les deux limites) : σ = 0,8366 à 0,8367 contre 0,8366 pour Wiesner ;
+  aller-retour conception → direct à 2,4·10⁻⁴ sur le travail. Le gabarit ne
+  départage donc pas les deux modèles : il faudra une roue hélico-centrifuge
+  ou un grand rapport de rayons.
+- Non codé : le contrôle du rapport limite pour les splitters seuls.
 
 - **Formule de base (4-7)** : σ = 1 − √(sin β2) · sin αC2 / z^0.7, β2 compté
   depuis la tangente et αC2 la pente de la ligne de courant sur l'axe.
