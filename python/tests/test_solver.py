@@ -200,11 +200,7 @@ def test_solve_base_rotor(channel4,state, expected):
 
 
 # The slip models, slip distributions, incidence blendings and deviation models come
-# from a blade models plugin (the YAMS_BLADE_MODELS environment variable, or
-# yams.load_blade_models): without one these tests are skipped.
-needs_blade_models = pytest.mark.skipif(not yams.blade_models()["plugins"], reason="no blade models plugin (YAMS_BLADE_MODELS)")
-
-
+# from a blade models plugin (yams.load_blade_models): yams carries none.
 def test_blade_models_registry():
     models = yams.blade_models()
     # yams' own distribution, whatever the plugins
@@ -221,38 +217,6 @@ def test_blade_models_registry():
     with pytest.raises(ValueError):
         b.set_slip_model("nobody", 12., 0.5, 1.)
     assert yams.effective_blade_count(9, 9, 0.5) == 13.5
-
-
-@needs_blade_models
-def test_slip_models():
-    models = yams.blade_models()
-    for name in ("wiesner", "aungier", "qiu"):
-        assert name in models["slip"]
-    # Aungier, Centrifugal Compressors, eq. 4-7 to 4-10 worked by hand: 12 blades,
-    # 30 deg of backsweep, r1 / r2 = 0.7; under the limit, Wiesner's value
-    assert yams.slip_factor("aungier", -radians(30.), 12., 0.7, 1.) == approx(0.8328315, rel=1e-6)
-    assert yams.slip_factor("aungier", -radians(30.), 12., 0.5, 1.) == approx(yams.slip_factor("wiesner", -radians(30.), 12., 0.5, 1.))
-    assert yams.slip_factor("wiesner", 0., 12., 0.5, 1.) == approx(1. - 1. / 12.**0.7)
-    # the default model
-    assert yams.slip_factor("", 0., 12., 0.5, 1.) == yams.slip_factor("wiesner", 0., 12., 0.5, 1.)
-    # Qiu, thin radial blades: F = cos(2 pi / Z)
-    assert yams.slip_factor("qiu", 0., 8., 0.03, 0.078, phi2=0.186) == approx(1. - cos(pi / 4.) * pi / 8.)
-    # outside a model's domain (not centrifugal): not a number
-    assert isnan(yams.slip_factor("wiesner", 0.5, 12., 0.05, 0.05))
-
-    # as BladeInfo.slip_flow takes them: (l, phi2, k2, dk_dm, sin_gamma, r2)
-    b = yams.BladeInfo()
-    b.omg = 1000.
-    b.set_slip_model("aungier", 12., 0.7, 1.)
-    assert b.has_slip()
-    assert b.slip_flow(0.5, 0.3, -radians(30.), 0., 1., 1.) == approx(0.8328315, rel=1e-6)
-    b.set_slip_distribution("casey_robinson")
-    b.set_slip_distribution()
-    b.set_incidence_blending()
-    b.set_deviation_model("lieblein")
-    b.slip_pitch = 2 * pi / 12
-    b.incidence_pitch = 2 * pi / 12
-    assert b.slip_pitch == approx(2 * pi / 12)
 
 
 @pytest.mark.parametrize("slip_flow", [False, True])

@@ -198,7 +198,7 @@ en fin de struct.
   trace couchée et sur les traces hors carters. La répartition en abscisse curviligne
   ne vaut donc que pour les autres canaux, ou sur demande (`StationSpacing::ArcLength`).
   Elle est préférable sur une roue centrifuge dont les carters finissent radiaux à z
-  encore croissant : sur le gabarit de tbf non prolongé, avec Wiesner et les options
+  encore croissant : sur le gabarit de tbf non prolongé, avec le modèle de glissement et les options
   par défaut (`MeridionalGradient::Auto`), cos(φ + γ) minimal 0,88 au lieu de 0,70,
   262 itérations au lieu de 458 (255 au lieu de 456 sans les termes du gradient
   méridien). Rotor 37 donné par ses pieds {0, 0} / {1, 1} redonne le même calcul au
@@ -209,7 +209,7 @@ en fin de struct.
     l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
     (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
     (`test_b2b_thickness.py`).
-- **Nouveaux avertissements :** `Result::warnings` (stations obliques, Wiesner près de
+- **Nouveaux avertissements :** `Result::warnings` (stations obliques, modèle de glissement près de
   r₁/r₂ = 1 ; § 1 et § 2.8). Le statut ne change pas.
 - **Un cas accepté aujourd'hui peut devenir refusé :** un cas axial dont un bord est
   très couché le long de l'écoulement, sous `Options::min_crossing_cos` (§ 2.7). Le
@@ -225,7 +225,7 @@ en fin de struct.
   - pour un canal qui devient radial (centrifuge), passer
     `Options::station_spacing = StationSpacing::ArcLength` : `Auto` y garde la
     répartition en z tant que z croît, et serre les stations là où les carters
-    tournent. Sur le gabarit centrifuge non prolongé, avec Wiesner et les options par
+    tournent. Sur le gabarit centrifuge non prolongé, avec le modèle de glissement et les options par
     défaut, cos(φ + γ) minimal 0,88 au lieu de 0,70, et 262 itérations au lieu de
     458 ;
   - trier les rangées par le pied de leur BA ;
@@ -233,7 +233,7 @@ en fin de struct.
     `te`, § 2.3). En abscisse curviligne, un bord sans trace ni pieds est la droite
     z = cte : elle est refusée si un carter atteint ce z plus d'une fois, comme le BF
     du centrifuge à z = L, où le moyeu reste à ce z sur toute sa partie radiale ;
-  - Wiesner passé à toutes les rangées : `Slip::centrifugal_only` (§ 2.8) ;
+  - Le modèle passé à toutes les rangées : `Slip::centrifugal_only` (§ 2.8) ;
   - poids de débit : **réglé**. tbf pondère par q(i, j) − q(i, j−1), la différence du
     débit cumulé de yams, qui porte déjà cos(φ + γ) ;
   - signe des angles métal : **réglé côté tbf** (sa PR 86 adopte la convention de
@@ -452,10 +452,11 @@ déchargée.
   `set_incidence_blending`, `set_deviation_model`.
 
 **Tests** : `tests_blademodels` éprouve le registre et les accroches du
-solveur avec des modèles factices, sans plugin. Les cas qui demandent les
-vrais modèles (`YAMS_NEEDS_BLADE_MODELS`) sont sautés sans plugin ; CMake
-`-DYAMS_BLADE_MODELS_PLUGIN=<bibliothèque>` le donne à ctest. Les valeurs
-propres aux modèles sont testées dans le dépôt du plugin.
+solveur (glissement, répartition, mélange d'incidence, déviation, aller-retour
+conception → direct) avec des modèles factices. Les tests de yams tournent
+sans plugin (ctest vide `YAMS_BLADE_MODELS`). Les valeurs des vrais modèles
+et leurs calculs complets sont testés dans le dépôt du plugin, qui compile
+les en-têtes de yams : **à relancer quand yams change**.
 
 **Limites** :
 
@@ -502,12 +503,12 @@ propres aux modèles sont testées dans le dépôt du plugin.
    - Avec glissement, on vérifie (tests `slip`, `slip_compressible_design_point`,
      `slip_domain`) :
      - au BF, Vu₂ = σU₂ + Vm₂ tan κ₂ sur chaque ligne de courant, pour un facteur
-       donné variable en hauteur et pour Wiesner (à 1e-4) ;
+       donné variable en hauteur et pour le modèle (à 1e-4) ;
      - le travail d'Euler ΔH = ω(r₂Vu₂ − r₁Vu₁) ligne par ligne, la rothalpie
        conservée ;
      - les inégalités strictes, ligne par ligne : travail(Z = 12) < travail(Z = 12 +
        12 splitters) < travail(sans glissement). C'est l'effet du splitter ;
-     - le refus de Wiesner sur une rangée axiale, et σ dans [0, 1] sur tout le domaine.
+     - le refus du modèle sur une rangée axiale, et σ dans [0, 1] sur tout le domaine.
 4. **Aube-à-aube** sur une ligne de courant de ce cas, dans la partie radiale de la roue :
    la condition de Kutta, le débit, et des angles cohérents avec le calcul méridien.
 5. **Non-régression :** tous les tests actuels (axiaux, Rotor 37) inchangés.
@@ -541,7 +542,7 @@ propres aux modèles sont testées dans le dépôt du plugin.
 6. Révision après relecture : champs nouveaux en fin de struct, refus d'une station par
    défaut qui sort du canal, contrôle de cos(φ + γ), φ déroulé. Tests : coude, bord
    couché refusé, canal de retour (courbure d'arcs concentriques sur un demi-tour).
-7. Glissement (`Slip`, Wiesner, `splitter_count`). Tests : facteur donné, Wiesner sur
+7. Glissement (`Slip`, modèle, `splitter_count`). Tests : facteur donné, modèle sur
    le centrifuge, effet du splitter.
 
 L'API Python (`pyams`) n'expose pas `meridionalapi.h`. Elle gagne seulement
@@ -581,18 +582,18 @@ Chaque étape est un commit de `feat/radial-channel`.
   | Cas | σ (moyeu, milieu, carter) | Travail (J/kg) |
   |---|---|---|
   | sans glissement | 1 | 136 600 |
-  | Wiesner, Z = 12 | 0,837 | 107 700 (−21 %) |
-  | Wiesner, Z = 12 + 12 splitters | 0,899 | 118 900 (−13 %) |
-  | Wiesner, Z = 12 + 12 splitters de demi-longueur (Z = 18) | 0,877 | 115 100 au milieu (−16 %) |
+  | Modèle de glissement, Z = 12 | 0,837 | 107 700 (−21 %) |
+  | Modèle de glissement, Z = 12 + 12 splitters | 0,899 | 118 900 (−13 %) |
+  | Modèle de glissement, Z = 12 + 12 splitters de demi-longueur (Z = 18) | 0,877 | 115 100 au milieu (−16 %) |
 
   - Avec un r₁/r₂ unique (0,50, sous ε = 0,56), la correction ne s'applique pas sur
     cette roue : σ est uniforme en hauteur.
-  - Au point nominal en compressible, le calcul avec Wiesner converge, sans point au
+  - Au point nominal en compressible, le calcul avec le modèle de glissement converge, sans point au
     plancher (il finit en `FlowReversal` sans glissement).
   - Vu₂ = σU₂ + Vm₂ tan κ₂ est vérifié à 1e-4, et le calcul converge dans les trois
     cas : en ~270 itérations avant la relaxation de #30, en 151 à 153 aujourd'hui avec
     les options par défaut (149 à 151 sans les termes du gradient méridien). Au point
-    nominal en compressible avec Wiesner : 137 itérations.
+    nominal en compressible avec le modèle de glissement : 137 itérations.
 - **3e vérification :**
   - Stations obliques en radial : erreur bornée et documentée (§ 1), avertissement
     sous cos(φ + γ) = 0,9.
@@ -603,7 +604,6 @@ Chaque étape est un commit de `feat/radial-channel`.
     stations. À l'entrée, qui voit la courbure du coude, l'écart est de 0,29 % puis de
     0,14 % (ordre 1). À la sortie, dans le diffuseur, il est de 3e-5 sur toutes les
     grilles.
-  - Wiesner corrigé calculé à la main (κ₂ = 0, Z = 12, r₁/r₂ = 0,8) : σ = 0,651048.
 - **Bogue antérieur corrigé :** `BladeToBladeCurvatureSolver` n'initialisait pas `omg`
   ni `Mf`. Sans `setRotationSpeed`, la convergence changeait d'un calcul à l'autre.
 
@@ -631,7 +631,7 @@ Chaque étape est un commit de `feat/radial-channel`.
 | Principe | une rangée ; de la trace du BA du splitter au BF, Z passe à Z + Z_s (blocage, solidité) ; l'angle métal est celui de l'aube principale, ou la moyenne pondérée par le pas si le splitter diffère | deux `BladeInfo` qui se chevauchent en m sur les mêmes points de grille |
 | Solveur | `z_` devient une fonction z(m, l), le blocage la somme des épaisseurs ; le BA du splitter est une station dure *à l'intérieur* de la rangée (i1 < i_s < i2) ; peu de code | un point de grille n'a qu'un `iB`, un `k` et un Vu : une solution axisymétrique ne porte qu'un angle par point, il faut de toute façon moyenner les deux angles, ce qui revient à A ; refonte de `iB`, des contrôles d'ordre et de `apply_blade_info` |
 | Blocage | exact (somme des épaisseurs) | idem, après fusion |
-| Déviation / glissement | facteur de glissement (Wiesner, Stodola) à Z effectif : Z + Z_s·(longueur du splitter / longueur de l'aube) ou Z + Z_s, au choix de la corrélation ; un seul point d'application | deux déviations qu'il faudrait combiner : pas de sens en axisymétrique |
+| Déviation / glissement | facteur de glissement (modèle du plugin) à Z effectif : Z + Z_s·(longueur du splitter / longueur de l'aube) ou Z + Z_s, au choix de la corrélation ; un seul point d'application | deux déviations qu'il faudrait combiner : pas de sens en axisymétrique |
 | API | `BladeRow::splitters` : {`le_trace`, `blade_count`, `metal_angle` optionnel, épaisseur}, BF commun ou propre | deux `BladeRow` de même rpm autorisées à se chevaucher, plus une règle de fusion |
 | Aube-à-aube | il faut un passage à deux aubes (pas 2π/Z, aube principale + splitter) : c'est un travail propre à l'aube-à-aube, et il est le même dans les deux options | idem |
 
@@ -650,7 +650,7 @@ Chaque étape est un commit de `feat/radial-channel`.
 
 **Le cas : `ko_impeller_1` de Turbo Blade Forge (tbf f2d53d1, yams 8052ff7).**
 
-- Le canal : entrée axiale, roue (80 000 tr/min, 5 aubes, β2 = −30°, Wiesner), diffuseur
+- Le canal : entrée axiale, roue (80 000 tr/min, 5 aubes, β2 = −30°, modèle de glissement), diffuseur
   radial aubé, coude à 180°, retour radial vers l'intérieur sans aube, sortie axiale.
 - Le calcul finit en `FlowReversal` à tous les débits essayés, de 30 à 140 m/s d'entrée.
 - Les points au plancher sont le long du shroud, dans le coude (stations 18 à 22, sur
@@ -664,7 +664,7 @@ Chaque étape est un commit de `feat/radial-channel`.
 - Il reste aussi à 21, 61 et 91 stations, en `ArcLength` (seule 11 stations passe),
   en `DoubleDifferentiation` comme en `ThreePoint`, et à 21 lignes de courant.
 - Le gradient méridien l'aggrave (`On` : 47 points au lieu de 23 à 30 m/s). Le
-  glissement de Wiesner le réduit (sans lui, 53 points).
+  glissement du modèle le réduit (sans lui, 53 points).
 - Les rayons de courbure estimés dans le coude sont réguliers : 8 à 14 mm au moyeu, 14
   à 17 mm au shroud, pour une largeur de 5 à 8 mm.
 
