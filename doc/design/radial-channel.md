@@ -209,8 +209,8 @@ en fin de struct.
     l'est plus sur un cas axial : `make_b2b_solver` passe l'épaisseur normale
     (`setThickness(b)`) et PH vient d'atan2 (§ 3). L'écart sur W reste sous 1e-12
     (`test_b2b_thickness.py`).
-- **Nouveaux avertissements :** `Result::warnings` (stations obliques, modèle de glissement près de
-  r₁/r₂ = 1 ; § 1 et § 2.8). Le statut ne change pas.
+- **Nouveaux avertissements :** `Result::warnings` (stations obliques, ce que dit le modèle de glissement du plugin ;
+  § 1 et § 2.8). Le statut ne change pas.
 - **Un cas accepté aujourd'hui peut devenir refusé :** un cas axial dont un bord est
   très couché le long de l'écoulement, sous `Options::min_crossing_cos` (§ 2.7). Le
   refus a lieu dans `make_case` sur la grille initiale, ou en `Status::Diverged`
@@ -426,6 +426,24 @@ l'écoulement, évalué à chaque itération par ligne de courant),
 dessinée, répartition linéaire seulement). Un σ hors de [0, 1] ou non fini
 signale une rangée hors du domaine du modèle.
 
+**Les avertissements d'un modèle viennent du plugin** (interface version 2) :
+un modèle de glissement ou de déviation peut porter une fonction
+`warning(entrée, texte, taille)` qui écrit une phrase quand il a quelque chose
+à dire de son entrée (hors de la plage où il a été calé, correction appliquée,
+borne atteinte), et rend 0 sinon. yams n'en connaît pas le contenu. `solve`
+l'interroge une fois le calcul fait, sur chaque ligne de courant, avec
+l'écoulement résolu au bord de fuite, et en fait un avertissement par rangée
+dans `Result::warnings` : « blade row R, slip model 'M': » suivi de la
+phrase quand elle est la même sur toutes les lignes de courant, sinon « …, k
+of n stream line(s), stream line j: » suivi de celle de la première ligne de
+courant qui en a une. Pour une rangée dessinée, c'est `design_to_direct` qui
+l'interroge, avec l'angle métal trouvé. L'ancien avertissement de yams sur un
+modèle de roues centrifuges au-delà de r1/r2 = 0,9 a disparu : c'est au
+modèle de le dire. Les avertissements d'un modèle de déviation sont
+accessibles par le registre (`blade_models::deviation(nom).warn(entrée)`) mais
+ne sont relayés par aucun calcul : la déviation ne passe pas par
+`yams::api`.
+
 **Chargement** : `yams::blade_models::load(chemin)`, ou la variable
 d'environnement `YAMS_BLADE_MODELS` lue au premier accès ; un programme peut
 aussi enregistrer ses propres tables (`register_models`). Chaque programme
@@ -461,7 +479,8 @@ les en-têtes de yams : **à relancer quand yams change**.
 **Limites** :
 
 - pas de déchargement ni de version par modèle : seule la version de
-  l'interface est contrôlée ;
+  l'interface est contrôlée, et un plugin d'une autre version est refusé (un
+  plugin de la version 1 doit être recompilé) ;
 - le plugin et le programme doivent partager l'ABI C de la plateforme, rien
   de plus (pas la même bibliothèque standard C++) ;
 - l'historique git de yams garde les modèles tels qu'ils y étaient (accepté) ;
