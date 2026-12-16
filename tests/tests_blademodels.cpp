@@ -7,6 +7,7 @@
 #include <format>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 // The blade models' registry (blademodels.h) with models made here: yams carries
 // none, a plugin gives them. These stand in for one.
@@ -25,6 +26,18 @@ namespace
     }
     // the same on every stream line
     int stub_warning_row(const yams_slip_input *in, char *text, int size) { return std::snprintf(text, size_t(size), "%.0f blades", in->z_exit); }
+    // functions that break the contract: no end of text, an exception
+    int stub_warning_unended(const yams_slip_input *, char *text, int)
+    {
+        text[0] = 'a', text[1] = 'b', text[2] = 'c';
+        return 3;
+    }
+    int stub_warning_throws(const yams_slip_input *, char *, int) { throw std::runtime_error("no"); }
+    // the input a designed row's model is asked with
+    int stub_warning_turning(const yams_slip_input *in, char *text, int size)
+    {
+        return std::snprintf(text, size_t(size), "k2 %.6f dk_dm %.4f", in->k2, in->dk_dm);
+    }
     int stub_deviation_warning(const yams_deviation_input *in, char *text, int size)
     {
         return in->solidity > 2. ? std::snprintf(text, size_t(size), "solidity %.1f over 2", in->solidity) : 0;
@@ -54,12 +67,15 @@ namespace
             {"stub_warns", stub_sigma, 0, stub_warning},
             {"stub_flow_warns", stub_sigma_flow, YAMS_SLIP_FLOW, stub_warning},
             {"stub_warns_row", stub_sigma, 0, stub_warning_row},
+            {"stub_unended", stub_sigma, 0, stub_warning_unended},
+            {"stub_throws", stub_sigma, 0, stub_warning_throws},
+            {"stub_turning_warns", stub_sigma, YAMS_SLIP_TURNING, stub_warning_turning},
         };
         static const yams_weight_model late[] = {{"stub_late", stub_late}};
         static const yams_weight_model early[] = {{"stub_early", stub_early}};
         static const yams_deviation_model deviation[] = {{"stub_deviation", stub_deviation, stub_deviation_warning}};
         // (no default: the tests name their models, whatever plugin is loaded too)
-        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 9, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
+        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 12, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
         static const bool done = (yams::blade_models::register_models(table), true);
         (void)done;
     }
@@ -173,6 +189,9 @@ TEST_CASE("blademodels.warnings")
     in.l = 0.75;
     CHECK(bm::slip("stub_warns").warn(in) == "span over 0.5 (phi2 unknown, r2 unknown)");
     CHECK(bm::slip("stub").warn(in).empty()); // a model without the function
+    // a function that does not end its text, one that throws: harmless
+    CHECK(bm::slip("stub_unended").warn(in) == "abc");
+    CHECK(bm::slip("stub_throws").warn(in).empty());
     yams_deviation_input cascade{};
     cascade.solidity = 2.5;
     CHECK(bm::deviation("stub_deviation").warn(cascade) == "solidity 2.5 over 2");
@@ -226,6 +245,25 @@ TEST_CASE("blademodels.warnings")
         const auto wd = said(res_design);
         REQUIRE(wd.size() == 1);
         CHECK(wd[0].ends_with("span over 0.5 (phi2 known, r2 known)"));
+    }
+    // a designed row and a model taking the metal angle's slope: asked with the
+    // angle found and its slope as DIRECT reads them, per stream line
+    {
+        auto design = impeller();
+        design.rows[0].metal_angle = nullptr;
+        design.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        design.rows[0].slip = Slip{.distribution = "linear", .model = "stub_turning_warns"};
+        const auto res = solve(design);
+        REQUIRE(res.status == Status::Converged);
+        const auto w = said(res);
+        REQUIRE(w.size() == 1);
+        INFO(w[0]);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols(), i2 = res.rows[0].i_te;
+        // (the grid carries the angle found: switch_to_direct)
+        const auto &te = g(i2, 0), &b = g(i2 - 1, 0);
+        CHECK(w[0] == std::format("blade row {}, slip model 'stub_turning_warns', {} of {} stream line(s), stream line 0: k2 {:.6f} dk_dm {:.4f}",
+                                  design.rows[0].name, nj, nj, te.k, (te.k - b.k) / (te.m - b.m)));
     }
 }
 

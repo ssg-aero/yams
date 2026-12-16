@@ -72,8 +72,11 @@ typedef struct yams_slip_model
     /// a sentence in `text` (`size` bytes, ended by a 0, cut if longer) without
     /// the row's or the model's name, which the caller adds, and returns its
     /// length; 0 when it has nothing to say. Null: a model that never warns.
-    /// yams asks it once a calculation is solved, on each stream line, with all
-    /// of the input known.
+    /// yams asks it once a calculation is solved, without a field that is not a
+    /// number, on each stream line, with the solved flow in the input (for a
+    /// designed row dk_dm is given to the models of YAMS_SLIP_TURNING only). A
+    /// model without it is silent wherever it is used: what it has to say of a
+    /// row far from what it was fitted on is its own to write.
     int (*warning)(const yams_slip_input *, char *text, int size);
 } yams_slip_model;
 
@@ -145,6 +148,7 @@ typedef const yams_blade_models *(*yams_blade_models_entry)(void);
 #ifdef __cplusplus
 } // extern "C"
 
+#include <algorithm>
 #include <cstdlib>
 #include <mutex>
 #include <stdexcept>
@@ -177,11 +181,22 @@ namespace yams::blade_models
         {
             if (!warning)
                 return {};
-            char text[1024];
-            text[0] = 0;
-            const int n = warning(&in, text, int(sizeof text));
-            text[sizeof text - 1] = 0;
-            return n > 0 ? std::string(text) : std::string();
+            // (whatever the function does of its contract: the text ends in the
+            // buffer, at the length it returned at most, and no exception of a
+            // table registered by the program leaves a calculation that is done)
+            char text[1024] = {};
+            try
+            {
+                const int n = warning(&in, text, int(sizeof text));
+                if (n <= 0)
+                    return {};
+                text[std::min(size_t(n), sizeof text - 1)] = 0;
+                return std::string(text);
+            }
+            catch (...)
+            {
+                return {};
+            }
         }
     }
 

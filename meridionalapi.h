@@ -54,8 +54,6 @@ namespace yams::api
     /// almost no work, but the run converges, radial-channel.md 2.8; it is the
     /// model's to say, yams_slip_model::warning.)
     inline constexpr double centrifugal_ratio_limit = 0.9;
-    /// (the name it had when yams carried Wiesner's model)
-    inline constexpr double wiesner_ratio_warning = centrifugal_ratio_limit;
 
     /// The slip at a row's trailing edge (an impeller's flow leaving under its metal
     /// angle): Vu2 = sigma U2 + Vm2 tan(kappa2), with U2 = omega r2 and kappa2 the
@@ -208,13 +206,15 @@ namespace yams::api
         /// (SlipModel::warn), as one warning: its sentence when it is the same on
         /// all of them, else the first stream line's that has one and on how many
         /// it has one. Empty when it has none.
-        inline std::string slip_warning(const blade_models::SlipModel &model, const std::vector<yams_slip_input> &inputs, const std::string &row)
+        /// `inputs`: the stream lines asked, each with its index; n_lines, the row's.
+        inline std::string slip_warning(const blade_models::SlipModel &model, const std::vector<std::pair<size_t, yams_slip_input>> &inputs,
+                                        size_t n_lines, const std::string &row)
         {
             std::string first;
             size_t n = 0, j_first = 0;
             bool same = true;
-            for (size_t j = 0; j < inputs.size(); j++)
-                if (auto text = model.warn(inputs[j]); !text.empty())
+            for (const auto &[j, in] : inputs)
+                if (auto text = model.warn(in); !text.empty())
                 {
                     if (n++ == 0)
                         first = std::move(text), j_first = j;
@@ -223,9 +223,9 @@ namespace yams::api
                 }
             if (n == 0)
                 return {};
-            if (same && n == inputs.size())
+            if (same && n == n_lines)
                 return std::format("blade row {}, slip model '{}': {}", row, model.name, first);
-            return std::format("blade row {}, slip model '{}', {} of {} stream line(s), stream line {}: {}", row, model.name, n, inputs.size(), j_first, first);
+            return std::format("blade row {}, slip model '{}', {} of {} stream line(s), stream line {}: {}", row, model.name, n, n_lines, j_first, first);
         }
 
         /// What a slip model is given that does not change along a run
@@ -625,7 +625,7 @@ namespace yams::api
         /// - what a row's slip model says of the solved flow at its trailing
         ///   edge (yams_slip_model::warning: its sentence, or when it differs
         ///   along the span the first stream line's that has one, and on how
-        ///   many);
+        ///   many), for a run without a field that is not a number;
         /// - a slip model with Slip::centrifugal_only on a row whose r1 / r2 is
         ///   over centrifugal_ratio_limit: no slip there;
         /// - a run diverged with the meridional gradient's terms in
@@ -2144,7 +2144,7 @@ namespace yams::api
             };
             // what the model says of the design's flow with the angle found
             {
-                std::vector<yams_slip_input> inputs;
+                std::vector<std::pair<size_t, yams_slip_input>> inputs;
                 for (size_t j = 0; j < nj; j++)
                     if (at[j])
                     {
@@ -2154,9 +2154,9 @@ namespace yams::api
                         in.k2 = te.Vm > 0. && u2 != 0. ? std::atan(std::tan(te.bet) + (1. - sigma[j]) * u2 / te.Vm) : te.bet;
                         if (turning)
                             in.dk_dm = (in.k2 - (b.bet - slip_weight(g, bld, int(bld.i2) - 1, int(j)) * (te.bet - in.k2))) / dm;
-                        inputs.push_back(in);
+                        inputs.emplace_back(j, in);
                     }
-                if (auto w = detail::slip_warning(model, inputs, row.name); !w.empty())
+                if (auto w = detail::slip_warning(model, inputs, nj, row.name); !w.empty())
                     warnings.push_back(std::move(w));
             }
             if (unsettled > 0)
@@ -2437,7 +2437,7 @@ namespace yams::api
         for (size_t i = 0; i < g.nRows(); i++)
             res.mass_flow_error = std::max(res.mass_flow_error,
                                            std::abs(yams::compute_massflow(*sc.gi, i) - sc.inlet.Mf) / sc.inlet.Mf);
-        // warnings: oblique stations, a slip model near its limit
+        // warnings: oblique stations, what a row's slip model has to say
         {
             size_t n_oblique = 0, i_min = 0, j_min = 0;
             const bool grad = sc.use_meridional_grad;
@@ -2470,14 +2470,14 @@ namespace yams::api
                         res.warnings.push_back(std::format(
                             "blade row {}: not centrifugal (r1 / r2 = {:.3f}, over {}): no slip there (Slip::centrifugal_only)",
                             pb.rows[r].name, ratio, centrifugal_ratio_limit));
-                    else if (r < sc.bld_info_lst.size() && sc.bld_info_lst[r].has_slip() && !pb.rows[r].design)
+                    else if (finite && !sc.diverged && r < sc.bld_info_lst.size() && sc.bld_info_lst[r].has_slip() && !pb.rows[r].design)
                     {
                         // what the model says of the solved flow at the trailing
                         // edge (slip_factor's input). A designed row's is said by
                         // design_to_direct, with the metal angle it finds.
                         const size_t i2 = res.rows[r].i_te;
                         auto in = detail::slip_input(pb.rows[r], rms(res.rows[r].i_le), rms(i2));
-                        std::vector<yams_slip_input> inputs;
+                        std::vector<std::pair<size_t, yams_slip_input>> inputs;
                         for (size_t j = 0; j < nj; j++)
                         {
                             const auto &te = g(i2, j), &b = g(i2 - 1, j);
@@ -2488,9 +2488,9 @@ namespace yams::api
                             in.dk_dm = dm > 0. ? (te.k - b.k) / dm : 0.;
                             in.sin_gamma = dm > 0. ? (te.y - b.y) / dm : 0.;
                             in.r2 = te.y;
-                            inputs.push_back(in);
+                            inputs.emplace_back(j, in);
                         }
-                        if (auto w = detail::slip_warning(model, inputs, pb.rows[r].name); !w.empty())
+                        if (auto w = detail::slip_warning(model, inputs, nj, pb.rows[r].name); !w.empty())
                             res.warnings.push_back(std::move(w));
                     }
                 }
