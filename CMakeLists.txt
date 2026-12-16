@@ -186,6 +186,7 @@ set(YAMS_API_HEADERS
     meridionalsolvercase.h
     meshtools.h
     parallel.h
+    solvercasetools.h
 )
 
 option(YAMS_INSTALL_DEV "Install yams::api: its headers and the CMake package" ON)
