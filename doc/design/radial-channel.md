@@ -678,6 +678,42 @@ double effective_blade_count(const BladeRow &row);
   agit donc par le glissement seul. L'épaisseur (et le blocage de l'aube
   équivalente) pourra venir plus tard par `BladeInfo::tb`.
 
+#### Comparaison avec Aungier (Centrifugal Compressors, 2000, § 4.1 et 12.6)
+
+Lu pour le glissement ; rien n'est codé d'après lui à ce stade.
+
+- **Formule de base (4-7)** : σ = 1 − √(sin β2) · sin αC2 / z^0.7, β2 compté
+  depuis la tangente et αC2 la pente de la ligne de courant sur l'axe.
+  `wiesner_slip` n'a pas le facteur sin αC2 : identique en sortie radiale,
+  glissement surestimé sur une roue hélico-centrifuge (sin αC2 < 1).
+- **Rapport de rayons limite (4-9)** : ε_lim = (σ − σ\*) / (1 − σ\*),
+  σ\* = sin(19° + 0,2 β2), donné comme plus proche de Busemann que
+  exp(−8,16 sin β2 / z) (Sheets, repris par Wiesner et par `wiesner_slip`).
+- **Correction au-delà (4-10)** : σ [1 − ((ε − ε_lim) / (1 − ε_lim))^√(β2/10)].
+  L'exposant vaut 3 (Wiesner) pour des aubes radiales, 2,45 à 30° de
+  couchage arrière. Pour 12 aubes à 30° : ε_lim 0,663 contre 0,555 ; σ à
+  ε = 0,7 de 0,833 contre 0,808, à ε = 0,8 de 0,744 contre 0,697. Sans écart
+  tant que ε < ε_lim de Wiesner (18 aubes à 30° : jusqu'à 0,675).
+- **Splitters (4-11)** : z = z_FB + z_SB · L_SB / L_FB, longueurs
+  méridiennes : c'est l'aube équivalente du § 6. Aungier demande en plus de
+  contrôler le rapport limite pour les splitters comme pour les aubes
+  complètes (splitter très court peu efficace) ; non fait ici.
+- **Définition de σ (4-5)** : I_B = σ (1 − λ φ2 cot β2) − U1 Cu1 / U2²,
+  soit Cu2 = σ · Cu2∞ : σ multiplie le Cu2 idéal. Le code suit la
+  définition en vitesse de glissement, Cu2 = Cu2∞ − (1 − σ) U2. Les deux ne
+  coïncident qu'à débit nul ou pour des aubes radiales ; à σ = 0,85,
+  φ2 = 0,3 et 30° de couchage, celle d'Aungier donne 0,124 U2 de vitesse de
+  glissement contre 0,15 U2 (2,6 % de U2 sur Cu2). Les σ d'Aungier ne sont
+  donc pas à comparer tels quels à ceux du code. λ est son facteur de
+  distorsion de sortie (blocage), sans équivalent dans le modèle de
+  glissement d'ici.
+- **Répartition le long de la roue** : Aungier n'en donne pas ; son calcul
+  moyeu-carter prend l'angle de l'aube puis l'aube-à-aube. Pour l'entrée
+  (12-40), l'angle passe de l'écoulement au bord d'attaque à celui de l'aube
+  sur les premiers 15 % de la longueur, en loi quadratique sur la
+  cotangente : proche du mélange d'incidence de Casey & Robinson (un pas
+  d'aube, loi cubique) retenu ici.
+
 ## 3. Aube-à-aube (`streamtube.h`, `BladeToBladeCurvatureSolver`)
 
 - `PH = atan2(dR/dM, dZ/dM)` au lieu de `atan(dR/dZ)`. C'est valable en radial et
