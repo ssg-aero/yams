@@ -87,6 +87,11 @@ requirements:
     # vtk-io-ffmpeg has: without it, find_package(VTK), which gbs' CMake
     # package does, fails
     - vtk-io-ffmpeg
+    # vtk 9.7.2's CMake package asks for FastFloat 8 (SameMajorVersion) but the
+    # vtk-base package does not constrain fast_float: without this pin the
+    # solver takes 9.0 and find_package(VTK) fails. Same pin as gbs-feedstock;
+    # to drop once vtk-base constrains fast_float itself.
+    - fast_float 8.*
     # find_package(GBS 0.7 CONFIG): yams::api and gbs-render
     - gbs >=0.7
     - libiges >=1.0.2
@@ -106,8 +111,9 @@ requirements:
   run:
     - python
     # gbs and libiges declare no run_exports: yams links gbs-render and iges.
-    # gbs 0.x: a minor version may change gbs-render's ABI
-    - gbs >=0.7,<0.8
+    # gbs 0.x: a minor version may change gbs-render's ABI, so the package
+    # runs with the minor version it was built with (0.8: gbs >=0.8.0,<0.9)
+    - ${{ pin_compatible('gbs', upper_bound='x.x') }}
     - libiges >=1.0.2
     - numpy
     # pyams/post.py
@@ -153,6 +159,8 @@ tests:
         - libboost-devel
         - tbb-devel
         - vtk-io-ffmpeg
+        # see host
+        - fast_float 8.*
     files:
       recipe:
         - test/
@@ -193,8 +201,8 @@ about:
     target.
   license: LGPL-3.0-only
   license_file:
-    - LICENSE.LGPLv3
-    - LICENSE.GPL3
+    - COPYING.LESSER
+    - COPYING
 
 extra:
   recipe-maintainers:
