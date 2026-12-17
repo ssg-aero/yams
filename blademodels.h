@@ -160,7 +160,7 @@ typedef struct yams_loss_input
     double max_camber_position; ///< over the chord (0 when not known)
     double shape_factor;        ///< the profile family's (Ksh; 0 when not known)
     double tip_clearance;       ///< gap between the blades and the wall they do not hold to, m (0: none, shrouded)
-    double roughness;           ///< of the walls and blades, m (0: smooth)
+    double roughness;           ///< of the walls and blades, arithmetic average (Ra), m (0: smooth)
     /// The throat, when the row's is known (all three 0 when it is not): the
     /// smallest distance between two neighbouring blades on this stream line's
     /// surface, m; the meridional abscissa where it is (as `m`); and the area
@@ -169,6 +169,12 @@ typedef struct yams_loss_input
     double throat_width;
     double throat_m;
     double throat_area;
+    /// 1 when the row is being designed by yams (it has no metal angle yet), 0
+    /// otherwise. `k` are then the angles the design would give the blades for
+    /// this flow: the relative flow's, less the shares of the row's slip and
+    /// deviation; at the leading edge, the flow's (no incidence). A model
+    /// that has its own design incidence can take the blades set at it.
+    int designed;
 } yams_loss_input;
 
 /// yams_loss_model::flags

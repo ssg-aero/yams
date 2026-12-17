@@ -477,6 +477,7 @@ TEST_CASE("blademodels.loss")
         const auto [i_le, i_te] = res.rows[0];
         // (the last stream line asked, the shroud's, once the run is solved)
         const auto &in = last_loss_input;
+        CHECK(in.designed == 0);
         CHECK(in.n == int(i_te - i_le + 1));
         CHECK(in.l == doctest::Approx(1.));
         CHECK(in.omega == doctest::Approx(80000. * std::numbers::pi / 30.));
@@ -547,26 +548,47 @@ TEST_CASE("blademodels.loss")
             CHECK(last_loss_input.throat_area > 0.);
         }
     }
-    // a designed row: no metal angle yet, the model is given the flow's
+    // a designed row: no metal angle yet, the model is given those its design
+    // returns (the flow's at the leading edge, less the slip's share after)
+    for (bool slip : {false, true})
     {
+        CAPTURE(slip);
         auto pb = impeller();
         pb.rows[0].metal_angle = nullptr;
         pb.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        if (slip)
+            pb.rows[0].slip = Slip{.distribution = "stub_late", .model = "stub_flow"};
         pb.rows[0].loss = Loss{.model = "stub_loss"};
         last_loss_k = {};
+        last_loss_input = {};
         const auto res = solve(pb);
         REQUIRE(res.status == Status::Converged);
         check(res, [](double l) { return 0.05 + 0.1 * l; });
-        // (the shroud's leading edge: against the rotation, as its relative flow)
-        CHECK(last_loss_k[0] < -0.5);
-        CHECK(last_loss_k[1] != 0.);
+        CHECK(last_loss_input.designed == 1);
+        // (the last stream line asked, the shroud's; the case is now DIRECT,
+        // with the metal angles of the design)
+        const auto &g = *res.solver_case.gi->g;
+        const auto [i_le, i_te] = res.rows[0];
+        const auto &le = g(i_le, g.nCols() - 1), &te = g(i_te, g.nCols() - 1);
+        CHECK(le.k < -0.5); // against the rotation, as the relative flow
+        CHECK(last_loss_k[0] == doctest::Approx(le.k).epsilon(1e-4));
+        CHECK(last_loss_k[1] == doctest::Approx(te.k).epsilon(2e-3));
+        // (with the slip the blade is less backswept than the flow)
+        if (slip)
+            CHECK(std::abs(te.k - te.bet) > 0.02);
+        else
+            CHECK(te.k == doctest::Approx(te.bet).epsilon(1e-9));
     }
     // a loss the solver cannot take whole: it says so
     {
         auto pb = impeller();
         pb.rows[0].loss = Loss{.coefficient = [](double) { return 40.; }};
         const auto res = solve(pb);
-        CHECK(std::ranges::any_of(res.warnings, [](const std::string &w) { return w.find("is not applied whole") != std::string::npos; }));
+        auto limit = [](const std::string &w) { return w.find("is not applied whole") != std::string::npos; };
+        CHECK(std::ranges::any_of(res.warnings, limit));
+        // (and not of a loss it takes)
+        pb.rows[0].loss = Loss{.coefficient = [](double) { return 0.3; }};
+        CHECK(std::ranges::none_of(solve(pb).warnings, limit));
     }
     // a mean line model: the middle stream line's coefficient on all
     {

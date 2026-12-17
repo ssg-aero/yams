@@ -122,7 +122,7 @@ namespace yams::api
         std::string model{};
         /// For the models that take them (yams_loss_input), 0 when not known:
         double tip_clearance{0.};          ///< gap between the blades and the wall they do not hold to, m (0: shrouded)
-        double roughness{0.};              ///< of the walls and blades, m
+        double roughness{0.};              ///< of the walls and blades, arithmetic average (Ra), m
         double leading_edge_thickness{0.}; ///< m
         double trailing_edge_thickness{0.};///< m
         double max_thickness{0.};          ///< m
@@ -1845,6 +1845,19 @@ namespace yams::api
                     // not clearly centrifugal with centrifugal_only: no slip (solve warns)
                     // (a designed row has no metal angle yet: design_to_direct sets its
                     // slip factor from the angle it finds)
+                    if (applies && row.design)
+                        b.design_slip = [model, base = detail::slip_input(row, r1, r2), name = row.name](double l, double phi2, double k2, double dk_dm,
+                                                                                                          double sin_gamma, double r)
+                        {
+                            auto in = base;
+                            in.l = l;
+                            in.phi2 = phi2;
+                            in.k2 = k2;
+                            in.dk_dm = dk_dm;
+                            in.sin_gamma = sin_gamma;
+                            in.r2 = r;
+                            return detail::slip_sigma(model, in, name);
+                        };
                     if (applies && !row.design)
                     {
                         const auto base = detail::slip_input(row, r1, r2);
