@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.17.0)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-project(yams VERSION 0.2.0 LANGUAGES CXX)
+project(yams VERSION 0.2.1 LANGUAGES CXX)
 
 #
 # c++ conf
@@ -169,11 +169,12 @@ target_compile_features(yams_api INTERFACE cxx_std_23)
 # (CMAKE_DL_LIBS: blademodels.h loads the blade models plugin)
 target_link_libraries(yams_api INTERFACE GBS::gbs ${CMAKE_DL_LIBS})
 
-# meridionalapi.h and the headers it includes, and no other: the VTK ones
-# (gridreader.h, plots.h, ...) and the experimental ones are not part of
-# yams::api. A header added to meridionalapi.h's includes must be added here:
-# the consumer test of the conda-forge recipe compiles meridionalapi.h from the
-# installed headers only.
+# meridionalapi.h and streamtube.h (the stream tubes of a meridional result
+# and the blade-to-blade case along one, namespace yams::api too), the headers
+# they include, and no other: the VTK ones (gridreader.h, plots.h, ...) and
+# the experimental ones are not part of yams::api. A header added to their
+# includes must be added here: the consumer test of the conda-forge recipe
+# compiles both from the installed headers only.
 set(YAMS_API_HEADERS
     blademodels.h
     curvaturemethod.h
@@ -187,12 +188,22 @@ set(YAMS_API_HEADERS
     meshtools.h
     parallel.h
     solvercasetools.h
+    streamtube.h
+)
+# the ones in a subdirectory, which they keep (#include <gas/gasModel.h>)
+set(YAMS_API_SUBDIR_HEADERS
+    baldeToBlade/bladeToBladeCurvatureSolver.h
+    gas/gasModel.h
+    matrix/tridiagonal.h
 )
 
 option(YAMS_INSTALL_DEV "Install yams::api: its headers and the CMake package" ON)
 if(YAMS_INSTALL_DEV)
     install(FILES ${YAMS_API_HEADERS} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yams)
-    install(FILES gas/gasModel.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yams/gas)
+    foreach(header IN LISTS YAMS_API_SUBDIR_HEADERS)
+        get_filename_component(header_dir ${header} DIRECTORY)
+        install(FILES ${header} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/yams/${header_dir})
+    endforeach()
     install(TARGETS yams_api EXPORT yamsTargets)
     set(YAMS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/yams)
     install(EXPORT yamsTargets NAMESPACE yams:: DESTINATION ${YAMS_CMAKE_DIR})

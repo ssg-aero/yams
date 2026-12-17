@@ -1,5 +1,7 @@
-// A rotor in an annulus, solved through yams::api: meridionalapi.h, no VTK.
+// A rotor in an annulus, solved through yams::api, and the stream tube of its
+// mid stream line: meridionalapi.h and streamtube.h, no VTK.
 #include <meridionalapi.h>
+#include <streamtube.h>
 
 #include <cstdio>
 #include <numbers>
@@ -26,5 +28,10 @@ int main()
 
     const auto res = yams::api::solve(pb);
     std::printf("yams::api: %s in %zu iterations\n", yams::api::to_string(res.status), res.iterations);
-    return res.status == yams::api::Status::Converged ? 0 : 1;
+    if (res.status != yams::api::Status::Converged)
+        return 1;
+
+    const auto tube = yams::api::stream_tube(pb, res, pb.options.n_streams / 2);
+    std::printf("stream tube %zu: %zu stations, %.3f kg/s\n", tube.stream_line, tube.stations.size(), tube.mass_flow);
+    return tube.stations.size() >= 2 && tube.mass_flow > 0. ? 0 : 1;
 }

@@ -3,7 +3,7 @@
 # conda-forge recipe for yams (submitted through conda-forge/staged-recipes,
 # then maintained in conda-forge/yams-turbo-feedstock). Modeled on gbs-feedstock.
 context:
-  version: "0.2.0"
+  version: "0.2.1"
 
 # The conda package is yams-turbo: "yams" is another project on PyPI (Logilab's
 # entity / relation schema library). The project, its Python module
@@ -16,7 +16,7 @@ package:
 source:
   # yams tags have no "v" prefix (0.1.5, 0.2.0, ...)
   url: https://github.com/ssg-aero/yams/archive/refs/tags/${{ version }}.tar.gz
-  sha256: ded73ce007539a2ee3dcdd4e2b43dfa00015955df0761db1eb22c39fa68978b4
+  sha256: 0000000000000000000000000000000000000000000000000000000000000000
 
 build:
   number: 0
@@ -128,8 +128,11 @@ tests:
   - package_contents:
       include:
         - yams/meridionalapi.h
+        - yams/streamtube.h
         - yams/curvaturesolver.h
         - yams/gas/gasModel.h
+        - yams/baldeToBlade/bladeToBladeCurvatureSolver.h
+        - yams/matrix/tridiagonal.h
       files:
         - if: win
           then: Library/lib/cmake/yams/yamsConfig.cmake
