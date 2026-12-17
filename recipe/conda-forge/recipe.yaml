@@ -1,18 +1,22 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/prefix-dev/recipe-format/main/schema.json
 #
 # conda-forge recipe for yams (submitted through conda-forge/staged-recipes,
-# then maintained in conda-forge/yams-feedstock). Modeled on gbs-feedstock.
+# then maintained in conda-forge/yams-turbo-feedstock). Modeled on gbs-feedstock.
 context:
   version: "0.2.0"
 
+# The conda package is yams-turbo: "yams" is another project on PyPI (Logilab's
+# entity / relation schema library). The project, its Python module
+# (pyams.yams) and its CMake package (find_package(yams), yams::api) keep
+# their names.
 package:
-  name: yams
+  name: yams-turbo
   version: ${{ version }}
 
 source:
   # yams tags have no "v" prefix (0.1.5, 0.2.0, ...)
   url: https://github.com/ssg-aero/yams/archive/refs/tags/${{ version }}.tar.gz
-  sha256: 0000000000000000000000000000000000000000000000000000000000000000
+  sha256: ded73ce007539a2ee3dcdd4e2b43dfa00015955df0761db1eb22c39fa68978b4
 
 build:
   number: 0
@@ -104,7 +108,7 @@ requirements:
     - tbb-devel
     - doctest
   # vtk-io-ffmpeg is in host for VTK's CMake package only (see above): yams
-  # links nothing of it. A C++ application installs it itself (README.md).
+  # links nothing of it. A C++ application installs it itself.
   ignore_run_exports:
     from_package:
       - vtk-io-ffmpeg
@@ -134,7 +138,7 @@ tests:
   # CONFIG), meridionalapi.h, a solve), with no VTK. gbs' CMake package looks
   # for Eigen, Boost, TBB, libIGES and VTK by their CMake packages: a C++
   # application's environment needs eigen, libboost-devel, tbb-devel and
-  # vtk-io-ffmpeg (README.md).
+  # vtk-io-ffmpeg.
   - script:
       - if: unix
         then: |
@@ -193,16 +197,21 @@ about:
   repository: https://github.com/ssg-aero/yams
   summary: Meridional (throughflow) solver for turbomachinery
   description: |
-    yams computes the meridional (throughflow) flow of turbomachines with a
+    yams (Yet Another Meridian Solver) computes the meridional (throughflow) flow of turbomachines with a
     streamline-curvature solver on a structured meridional grid. It ships a
     C++23 core and the Python bindings pyams.yams.
     C++ applications use the header-only solver core (meridionalapi.h, no
     VTK) through CMake: find_package(yams 0.2 CONFIG) and the yams::api
     target.
-  license: LGPL-3.0-only
+  # python/vtk_bind.h (the VTK type casters of the Python module) is based on
+  # SMTK's PybindVTKTypeCaster.h, Kitware, under the SMTK License 1.0 (the text
+  # of BSD-3-Clause): LICENSE-SMTK.txt, SMTK's LICENSE.txt, is in the recipe
+  # since yams' sources do not have it
+  license: LGPL-3.0-only AND BSD-3-Clause
   license_file:
     - COPYING.LESSER
     - COPYING
+    - LICENSE-SMTK.txt
 
 extra:
   recipe-maintainers:
