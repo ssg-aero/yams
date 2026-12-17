@@ -2,6 +2,7 @@
 #include <meridionalapi.h>
 #include "centrifugal_case.h"
 #include "rotor37_case.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -55,6 +56,23 @@ namespace
     }
     double stub_deviation(const yams_deviation_input *in) { return 2. + 0.1 * in->camber; }
 
+    // Loss models: a coefficient growing with the span, keeping the last input it
+    // was given; one with no answer; one that warns
+    yams_loss_input last_loss_input{};
+    // (its metal angles at the leading and trailing edges: the arrays do not outlive the call)
+    std::array<double, 2> last_loss_k{};
+    double stub_loss(const yams_loss_input *in)
+    {
+        last_loss_input = *in;
+        last_loss_k = {in->k[0], in->k[in->n - 1]};
+        return 0.05 + 0.1 * in->l;
+    }
+    double stub_loss_nan(const yams_loss_input *) { return std::nan(""); }
+    int stub_loss_warning(const yams_loss_input *in, char *text, int size)
+    {
+        return std::snprintf(text, size_t(size), "%d points, clearance %.4f", in->n, in->tip_clearance);
+    }
+
     void register_stubs()
     {
         static const yams_slip_model slip[] = {
@@ -75,7 +93,16 @@ namespace
         static const yams_weight_model early[] = {{"stub_early", stub_early}};
         static const yams_deviation_model deviation[] = {{"stub_deviation", stub_deviation, stub_deviation_warning}};
         // (no default: the tests name their models, whatever plugin is loaded too)
-        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 12, late, 1, early, 1, deviation, 1, nullptr, nullptr, nullptr, nullptr};
+        static const yams_loss_model loss[] = {
+            {"stub_loss", stub_loss, 0, nullptr},
+            {"stub_loss_mean", stub_loss, YAMS_LOSS_MEAN_LINE, nullptr},
+            {"stub_loss_rotor", stub_loss, YAMS_LOSS_ROTOR, nullptr},
+            {"stub_loss_impeller", stub_loss, YAMS_LOSS_CENTRIFUGAL, nullptr},
+            {"stub_loss_nan", stub_loss_nan, 0, nullptr},
+            {"stub_loss_warns", stub_loss, YAMS_LOSS_MEAN_LINE, stub_loss_warning},
+        };
+        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 12, late, 1, early, 1, deviation, 1,
+                                                nullptr, nullptr, nullptr, nullptr, loss, 6, nullptr};
         static const bool done = (yams::blade_models::register_models(table), true);
         (void)done;
     }
@@ -106,6 +133,12 @@ TEST_CASE("blademodels.registry")
     CHECK_THROWS_AS(bm::slip_distribution("nobody"), std::invalid_argument);
     CHECK_THROWS_AS(bm::incidence("nobody"), std::invalid_argument);
     CHECK_THROWS_AS(bm::deviation("nobody"), std::invalid_argument);
+    CHECK(bm::loss("stub_loss").loss == &stub_loss);
+    CHECK(bm::loss("stub_loss_mean").flags == unsigned(YAMS_LOSS_MEAN_LINE));
+    CHECK(std::ranges::count(bm::loss_names(), "stub_loss_nan") == 1);
+    CHECK_THROWS_AS(bm::loss("nobody"), std::invalid_argument);
+    // (the stubs give no default)
+    CHECK_THROWS_AS(bm::loss(), std::invalid_argument);
     CHECK_THROWS_AS(bm::load("/nonexistent/blade_models.so"), std::runtime_error);
     // another interface version: refused
     yams_blade_models other{};
@@ -355,5 +388,247 @@ TEST_CASE("blademodels.deviation")
         // 2 deg + a tenth of the camber
         const double camber = std::abs(le.k - te.k) / deg;
         CHECK(te.k - te.bet == doctest::Approx((2. + 0.1 * camber) * deg).epsilon(2e-2));
+    }
+}
+
+// The loss of a row (yams::api::Loss): a given coefficient, and a model of the
+// registry asked of the flow at each iteration
+TEST_CASE("blademodels.loss")
+{
+    using namespace yams::api;
+    register_stubs();
+    // the trailing edge's total pressure over the one without loss, against the
+    // coefficient's definition: 1 - w (pt1_rel - p1) / pt1_rel
+    auto check = [](const Result &res, auto &&coefficient)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        REQUIRE(res.loss_coefficients.size() == 1);
+        REQUIRE(res.loss_coefficients[0].size() == nj);
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            const auto &le = g(i_le, j), &te = g(i_te, j);
+            const double w = coefficient(te.l / g(i_te, nj - 1).l);
+            CHECK(res.loss_coefficients[0][j] == doctest::Approx(w).epsilon(1e-6));
+            const double wu = le.Vu - le.omg * le.y, ex = le.ga / (le.ga - 1.);
+            const double ptr = le.Ps * std::pow(1. + (le.Vm * le.Vm + wu * wu) / (2. * le.Cp * le.Ts), ex);
+            const double ideal = le.Pt * std::pow(te.Tt / le.Tt, ex);
+            CHECK(1. - te.Pt / ideal == doctest::Approx(w * (ptr - le.Ps) / ptr).epsilon(1e-3));
+            // the same from the static states alone (compressible): the relative
+            // total pressure at the trailing edge against the one the rothalpy
+            // gives without loss
+            if (res.solver_case.gi->rho_cst)
+                continue;
+            auto relative = [](const auto &p)
+            {
+                const double wu = p.Vu - p.omg * p.y, ttr = p.Ts + (p.Vm * p.Vm + wu * wu) / (2. * p.Cp);
+                return std::pair{ttr, p.Ps * std::pow(ttr / p.Ts, p.ga / (p.ga - 1.))};
+            };
+            const auto [tt1, pt1] = relative(le);
+            const auto [tt2, pt2] = relative(te);
+            CHECK(1. - pt2 / (pt1 * std::pow(tt2 / tt1, ex)) == doctest::Approx(w * (pt1 - le.Ps) / pt1).epsilon(2e-3));
+        }
+    };
+    double pt_free{};
+    {
+        const auto res = solve(impeller());
+        REQUIRE(res.status == Status::Converged);
+        CHECK(res.loss_coefficients.size() == 1);
+        CHECK(res.loss_coefficients[0].empty());
+        pt_free = (*res.solver_case.gi->g)(res.rows[0].i_te, 5).Pt;
+    }
+    // given, incompressible and compressible
+    for (bool compressible : {false, true})
+    {
+        CAPTURE(compressible);
+        auto pb = impeller();
+        pb.options.compressible = compressible;
+        if (compressible)
+        {
+            // (at half speed: compressible, the template at 80 000 rpm without
+            // slip does not converge, with or without loss)
+            pb.rows[0].rpm = 40000.;
+            pb.inlet.vm_mean = 42.5;
+        }
+        pb.rows[0].loss = Loss{.coefficient = [](double l) { return 0.1 + 0.2 * l; }};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double l) { return 0.1 + 0.2 * l; });
+        if (!compressible)
+            CHECK((*res.solver_case.gi->g)(res.rows[0].i_te, 5).Pt < pt_free);
+    }
+    // a model, per stream line: its coefficient of the solved flow, and what it
+    // was given
+    {
+        auto pb = impeller();
+        pb.rows[0].splitter_count = 12;
+        pb.rows[0].splitter_length = 0.5;
+        pb.rows[0].loss = Loss{.model = "stub_loss", .tip_clearance = 3e-4, .roughness = 2e-6,
+                               .leading_edge_thickness = 4e-4, .trailing_edge_thickness = 5e-4, .max_thickness = 1e-3,
+                               .max_camber_position = 0.4, .shape_factor = 0.7, .viscosity = 1.7e-5};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double l) { return 0.05 + 0.1 * l; });
+        CHECK(res.warnings.empty());
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        // (the last stream line asked, the shroud's, once the run is solved)
+        const auto &in = last_loss_input;
+        CHECK(in.n == int(i_te - i_le + 1));
+        CHECK(in.l == doctest::Approx(1.));
+        CHECK(in.omega == doctest::Approx(80000. * std::numbers::pi / 30.));
+        CHECK(in.gamma == doctest::Approx(g(i_le, 0).ga));
+        CHECK(in.r_gas == doctest::Approx(res.solver_case.gi->R));
+        CHECK(in.mass_flow == doctest::Approx(res.solver_case.inlet.Mf));
+        CHECK(in.hub_r1 == doctest::Approx(g(i_le, 0).y));
+        CHECK(in.shroud_r1 == doctest::Approx(g(i_le, nj - 1).y));
+        CHECK(in.hub_vm1 == doctest::Approx(g(i_le, 0).Vm));
+        CHECK(in.shroud_wu1 == doctest::Approx(g(i_le, nj - 1).Vu - in.omega * g(i_le, nj - 1).y));
+        CHECK(in.hub_k1 == doctest::Approx(g(i_le, 0).k));
+        CHECK(in.z_full == 12.);
+        CHECK(in.z_splitter == 12.);
+        CHECK(in.z_effective == doctest::Approx(18.));
+        CHECK(in.tip_clearance == 3e-4);
+        CHECK(in.roughness == 2e-6);
+        CHECK(in.throat_width == 0.);
+        CHECK(in.throat_m == 0.);
+        CHECK(in.throat_area == 0.);
+        CHECK(in.le_thickness == 4e-4);
+        CHECK(in.te_thickness == 5e-4);
+        CHECK(in.max_thickness == 1e-3);
+        CHECK(in.max_camber_position == 0.4);
+        CHECK(in.shape_factor == 0.7);
+        CHECK(in.viscosity == 1.7e-5);
+    }
+    // the throat: its width on the stream line, where it is, and the row's area
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double l) { return 4e-3 + 2e-3 * l; }};
+        auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        // (the shroud's stream line) at the leading edge when its place is not given
+        CHECK(last_loss_input.throat_width == doctest::Approx(6e-3));
+        CHECK(last_loss_input.throat_m == doctest::Approx(g(i_le, nj - 1).m));
+        // blades x the widths across the leading edge, normal to the stream lines
+        {
+            double area = 0.;
+            for (size_t j = 0; j + 1 < nj; j++)
+            {
+                auto width = [&](size_t jj) { return 4e-3 + 2e-3 * g(i_te, jj).l / g(i_te, nj - 1).l; };
+                auto tangent = [&](size_t jj)
+                {
+                    const double dx = g(i_le + 1, jj).x - g(i_le, jj).x, dy = g(i_le + 1, jj).y - g(i_le, jj).y, d = std::hypot(dx, dy);
+                    return std::array{dx / d, dy / d};
+                };
+                const auto ta = tangent(j), tb = tangent(j + 1);
+                const double tx = 0.5 * (ta[0] + tb[0]), ty = 0.5 * (ta[1] + tb[1]);
+                const double dx = g(i_le, j + 1).x - g(i_le, j).x, dy = g(i_le, j + 1).y - g(i_le, j).y;
+                area += 0.5 * (width(j) + width(j + 1)) * std::abs(dx * ty - dy * tx) / std::hypot(tx, ty);
+            }
+            CHECK(last_loss_input.throat_area == doctest::Approx(12. * area).epsilon(1e-9));
+            // (about the mean width times the leading edge's length: the stations are close to normal there)
+            const double length = g(i_le, nj - 1).l;
+            CHECK(last_loss_input.throat_area == doctest::Approx(12. * 5e-3 * length).epsilon(0.1));
+        }
+        // further in the row
+        pb.rows[0].loss->throat_position = [](double l) { return 0.2 + 0.1 * l; };
+        res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        {
+            const auto &g2 = *res.solver_case.gi->g;
+            const double m1 = g2(i_le, nj - 1).m, m2 = g2(i_te, nj - 1).m;
+            CHECK(last_loss_input.throat_m == doctest::Approx(m1 + 0.3 * (m2 - m1)));
+            CHECK(last_loss_input.throat_area > 0.);
+        }
+    }
+    // a designed row: no metal angle yet, the model is given the flow's
+    {
+        auto pb = impeller();
+        pb.rows[0].metal_angle = nullptr;
+        pb.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        pb.rows[0].loss = Loss{.model = "stub_loss"};
+        last_loss_k = {};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double l) { return 0.05 + 0.1 * l; });
+        // (the shroud's leading edge: against the rotation, as its relative flow)
+        CHECK(last_loss_k[0] < -0.5);
+        CHECK(last_loss_k[1] != 0.);
+    }
+    // a loss the solver cannot take whole: it says so
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.coefficient = [](double) { return 40.; }};
+        const auto res = solve(pb);
+        CHECK(std::ranges::any_of(res.warnings, [](const std::string &w) { return w.find("is not applied whole") != std::string::npos; }));
+    }
+    // a mean line model: the middle stream line's coefficient on all
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "stub_loss_mean"};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols(), i_te = res.rows[0].i_te;
+        const double l_mid = g(i_te, nj / 2).l / g(i_te, nj - 1).l;
+        check(res, [l_mid](double) { return 0.05 + 0.1 * l_mid; });
+    }
+    // what a model says, once for the row (a mean line model: one stream line asked)
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "stub_loss_warns", .tip_clearance = 2e-4};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        REQUIRE(res.warnings.size() == 1);
+        const auto [i_le, i_te] = res.rows[0];
+        CHECK(res.warnings[0] == std::format("blade row Impeller, loss model 'stub_loss_warns': {} points, clearance 0.0002", i_te - i_le + 1));
+    }
+    // a model without answer: no loss, and the result says so
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "stub_loss_nan"};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double) { return 0.; });
+        REQUIRE(res.warnings.size() == 1);
+        CHECK(res.warnings[0].find("loss model 'stub_loss_nan'") != std::string::npos);
+        CHECK(res.warnings[0].find("outside the model's domain") != std::string::npos);
+    }
+    // what make_case refuses
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "nobody"};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{}; // (the stubs give no default model)
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.coefficient = [](double l) { return 0.1 - 0.2 * l; }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .tip_clearance = -1e-4};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double l) { return 1e-3 * (0.5 - l); }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_position = [](double) { return 0.1; }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double) { return 1e-3; }, .throat_position = [](double) { return 1.1; }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss"};
+        pb.rows[0].blade_count = 0;
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].blade_count = 12;
+        pb.rows[0].loss = Loss{.model = "stub_loss_rotor"};
+        CHECK_NOTHROW(make_case(pb));
+        pb.rows[0].rpm = 0.;
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        auto axial = yams::tests::rotor37();
+        axial.rows[0].loss = Loss{.model = "stub_loss_impeller"};
+        CHECK_THROWS_AS(make_case(axial), std::invalid_argument);
+        axial.rows[0].loss = Loss{.model = "stub_loss"};
+        CHECK_NOTHROW(make_case(axial));
     }
 }

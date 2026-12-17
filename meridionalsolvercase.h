@@ -142,6 +142,33 @@ namespace yams
         /// flow (yams::api::make_case sets it from them).
         std::function<T(T, T, T, T, T, T)> slip_flow;
         bool has_slip() const { return bool(slip) || bool(slip_flow); }
+        /// The row's loss coefficient against the relative span l, as a blade
+        /// models plugin defines it (blademodels.h, yams_loss_model::loss): the
+        /// loss of total pressure relative to the row, taken at the leading edge's
+        /// state, over the leading edge's relative total pressure less its static
+        /// pressure. It sets in linearly along the row. Given, in place of omg_
+        /// (whose loss is taken off the absolute total pressure, over rho W^2 / 2
+        /// at the leading edge).
+        std::function<T(T)> loss;
+        /// A loss model of a blade models plugin, in place of `loss` when given
+        /// (yams::blade_models::loss(name).loss): the same coefficient, from the
+        /// stream line's flow through the row (loss_input), asked as each
+        /// iteration starts and held for it (SolverCase::loss_held).
+        std::function<double(const yams_loss_input *)> loss_model;
+        /// What loss_model is given that the flow does not tell (the blade counts,
+        /// thicknesses, clearance, roughness, throat, viscosity): loss_input
+        /// fills the rest
+        yams_loss_input loss_base{};
+        /// loss_model is a mean line model (YAMS_LOSS_MEAN_LINE): asked on the
+        /// middle stream line, its coefficient is taken on all
+        bool loss_mean_line{false};
+        /// The throat for loss_model, when known: its width (the smallest
+        /// distance between two neighbouring blades on the stream surface, m)
+        /// and its place along the row (share of the stream line's meridional
+        /// length in the row; not given: the leading edge), against the
+        /// relative span l
+        std::function<T(T)> loss_throat_width, loss_throat_position;
+        bool has_loss() const { return bool(loss) || bool(loss_model); }
         /// How the slip sets in along the row (slip_weight): the share of the
         /// trailing edge's slip angle at each point, from a blade models plugin
         /// (yams::blade_models::slip_distribution(name).weight). None, or without
@@ -236,6 +263,19 @@ namespace yams
         /// per stream line, as the iteration starts: the slip's angle takes it for
         /// the whole iteration. Set by curvature_solver.
         std::vector<std::vector<T>> slip_vm;
+        /// The loss coefficient of each blade row with a loss (BladeInfo::loss,
+        /// loss_model), per stream line, held for the iteration: a model's moves
+        /// towards what it gives of the last iteration's flow by loss_relaxation,
+        /// from 0, and stays where the model has no answer (not a number). Empty
+        /// for a row without. Set by curvature_solver.
+        std::vector<std::vector<T>> loss_held;
+        /// The share of a loss model's new coefficient taken at each iteration
+        T loss_relaxation = 0.5;
+        /// The largest move of a model's loss coefficient as the last iteration
+        /// started (hold_losses), and the move under which the run may be said
+        /// converged
+        T loss_change = 0.;
+        T loss_tolerance = 1e-4;
     };
 
 
