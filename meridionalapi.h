@@ -98,6 +98,50 @@ namespace yams::api
         double trailing_edge_thickness{0.};
     };
 
+    /// The loss of a blade row (BladeRow::loss). yams carries no loss model: the
+    /// coefficient is given (`coefficient`), or comes from a model of a blade
+    /// models plugin (blademodels.h), which is given the stream lines through the
+    /// row with their flow and what follows here of the blades.
+    ///
+    /// The coefficient is the one blademodels.h defines (yams_loss_model::loss):
+    /// the loss of total pressure relative to the row, taken at the leading edge's
+    /// state, over the leading edge's relative total pressure less its static
+    /// pressure; the entropy it makes sets in linearly along the row. A model's
+    /// is asked as each iteration starts, of the flow of the iteration before,
+    /// and moves by half towards it (SolverCase::loss_relaxation).
+    struct Loss
+    {
+        /// The coefficient against the relative span l in [0, 1], 0 or more: when
+        /// given, no model is asked
+        std::function<double(double l)> coefficient;
+        /// The name of the loss model when `coefficient` is not given
+        /// (yams::blade_models::loss_names); empty: the plugins' default one.
+        /// make_case refuses a row without `coefficient` when there is no such
+        /// model, a model of rotors on a row that does not rotate, a model of
+        /// centrifugal impellers on a row whose radius does not grow.
+        std::string model{};
+        /// For the models that take them (yams_loss_input), 0 when not known:
+        double tip_clearance{0.};          ///< gap between the blades and the wall they do not hold to, m (0: shrouded)
+        double roughness{0.};              ///< of the walls and blades, m
+        double leading_edge_thickness{0.}; ///< m
+        double trailing_edge_thickness{0.};///< m
+        double max_thickness{0.};          ///< m
+        double max_camber_position{0.};    ///< over the chord
+        double shape_factor{0.};           ///< the profile family's
+        double viscosity{1.81e-5};         ///< the gas' dynamic viscosity, Pa s
+        /// The throat's width against the relative span l in [0, 1], m: the
+        /// smallest distance between two neighbouring blades on the stream
+        /// surface at that span, a true length. Empty: not known. A model is
+        /// given the width on its stream line and the area of the row's
+        /// throats, blade_count times the width integrated across the stream
+        /// lines (yams_loss_input).
+        std::function<double(double l)> throat_width;
+        /// Where the throat is along the row against the relative span, as a
+        /// share of the stream line's meridional length in the row, 0 the
+        /// leading edge to 1 the trailing edge. Empty: at the leading edge.
+        std::function<double(double l)> throat_position;
+    };
+
     /// What a blade row is designed for (BladeRow::design), in place of its metal
     /// angle: one of the two, against the relative span l in [0, 1] from hub to shroud.
     /// The solver finds the flow that does it; once converged, solve gives the metal
@@ -175,6 +219,7 @@ namespace yams::api
         /// The row is designed (Design) and metal_angle is not read: solve gives the
         /// metal angle (Result::metal_angles).
         std::optional<Design> design;
+        std::optional<Loss> loss;  ///< none: no loss in the row
     };
 
     /// The blade count of a row for its slip model (yams_slip_input::z_effective):
@@ -207,8 +252,10 @@ namespace yams::api
         /// all of them, else the first stream line's that has one and on how many
         /// it has one. Empty when it has none.
         /// `inputs`: the stream lines asked, each with its index; n_lines, the row's.
-        inline std::string slip_warning(const blade_models::SlipModel &model, const std::vector<std::pair<size_t, yams_slip_input>> &inputs,
-                                        size_t n_lines, const std::string &row)
+        /// (`kind`: "slip", "loss")
+        template <typename Model, typename Input>
+        std::string model_warning(std::string_view kind, const Model &model, const std::vector<std::pair<size_t, Input>> &inputs, size_t n_lines,
+                                  const std::string &row)
         {
             std::string first;
             size_t n = 0, j_first = 0;
@@ -224,8 +271,14 @@ namespace yams::api
             if (n == 0)
                 return {};
             if (same && n == n_lines)
-                return std::format("blade row {}, slip model '{}': {}", row, model.name, first);
-            return std::format("blade row {}, slip model '{}', {} of {} stream line(s), stream line {}: {}", row, model.name, n, n_lines, j_first, first);
+                return std::format("blade row {}, {} model '{}': {}", row, kind, model.name, first);
+            return std::format("blade row {}, {} model '{}', {} of {} stream line(s), stream line {}: {}", row, kind, model.name, n, n_lines, j_first,
+                               first);
+        }
+        inline std::string slip_warning(const blade_models::SlipModel &model, const std::vector<std::pair<size_t, yams_slip_input>> &inputs,
+                                        size_t n_lines, const std::string &row)
+        {
+            return model_warning("slip", model, inputs, n_lines, row);
         }
 
         /// What a slip model is given that does not change along a run
@@ -628,6 +681,11 @@ namespace yams::api
         ///   many), for a run without a field that is not a number;
         /// - a slip model with Slip::centrifugal_only on a row whose r1 / r2 is
         ///   over centrifugal_ratio_limit: no slip there;
+        /// - what a row's loss model says of the solved flow through the row
+        ///   (yams_loss_model::warning, as the slip model's), and a loss model
+        ///   that has no answer for the solved flow (not a number: the
+        ///   coefficient stays where the iterations left it), for a run without
+        ///   a field that is not a number;
         /// - a run diverged with the meridional gradient's terms in
         ///   MeridionalGradient::Auto, run again without them (this result);
         /// - points at the Vm floor (Result::floor_points), whatever the status:
@@ -638,6 +696,10 @@ namespace yams::api
         ///   effective total enthalpy H - int (Vu / r) d(r Vu): the first four of
         ///   Result::floor_regions, in words (floor_warning).
         std::vector<std::string> warnings;
+        /// The loss coefficient of each blade row on each stream line
+        /// (loss_coefficients[row][stream line], Loss' definition) as the last
+        /// iteration took it; empty for a row without loss (BladeRow::loss).
+        std::vector<std::vector<double>> loss_coefficients;
     };
 
     /// Progress callback (iteration, residual max, residual mean); return false to
@@ -1809,6 +1871,63 @@ namespace yams::api
                     }
                 }
             }
+            if (row.loss)
+            {
+                const auto &loss = *row.loss;
+                for (const auto &[what, value] : {std::pair{"tip clearance", loss.tip_clearance}, {"roughness", loss.roughness},
+                                                  {"leading edge thickness", loss.leading_edge_thickness},
+                                                  {"trailing edge thickness", loss.trailing_edge_thickness}, {"largest thickness", loss.max_thickness},
+                                                  {"position of the largest camber", loss.max_camber_position}, {"shape factor", loss.shape_factor},
+                                                  {"viscosity", loss.viscosity}})
+                    if (!(value >= 0.) || !std::isfinite(value))
+                        throw std::invalid_argument(std::string("yams: blade row ") + row.name + "'s loss: its " + what + " is negative or not a number");
+                if (loss.throat_position && !loss.throat_width)
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: a throat's position without its width");
+                if (loss.throat_width && !std::ranges::all_of(std::views::iota(0, 21), [&f = loss.throat_width](int d)
+                                                              { const double o = f(d / 20.); return o > 0. && std::isfinite(o); }))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: its throat width is not positive");
+                if (loss.throat_position && !std::ranges::all_of(std::views::iota(0, 21), [&f = loss.throat_position](int d)
+                                                                 { const double x = f(d / 20.); return x >= 0. && x <= 1.; }))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: its throat's position is outside [0, 1]");
+                if (loss.coefficient)
+                {
+                    if (!std::ranges::all_of(std::views::iota(0, 21), [&f = loss.coefficient](int d)
+                                             { const double w = f(d / 20.); return w >= 0. && std::isfinite(w); }))
+                        throw std::invalid_argument("yams: blade row " + row.name + "'s loss coefficient is negative or not a number");
+                    b.loss = loss.coefficient;
+                }
+                else
+                {
+                    // (throws without such a model: no plugin, or an unknown name)
+                    const auto model = blade_models::loss(loss.model);
+                    auto rms = [](const std::vector<detail::Vec2> &st)
+                    { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
+                    const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
+                    if ((model.flags & YAMS_LOSS_ROTOR) && row.rpm == 0.)
+                        throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: the loss model '" + model.name + "' is one of rotors");
+                    if ((model.flags & YAMS_LOSS_CENTRIFUGAL) && !(r1 > 0. && r1 < r2))
+                        throw std::invalid_argument(std::format(
+                            "yams: blade row {} is not centrifugal (r1 / r2 = {:.3f}): the loss model '{}' is one of centrifugal impellers, give "
+                            "the loss coefficient instead",
+                            row.name, r1 / r2, model.name));
+                    b.loss_model = model.loss;
+                    b.loss_mean_line = model.flags & YAMS_LOSS_MEAN_LINE;
+                    auto &in = b.loss_base;
+                    in.z_full = double(row.blade_count);
+                    in.z_splitter = double(row.splitter_count);
+                    in.z_effective = effective_blade_count(row);
+                    in.le_thickness = loss.leading_edge_thickness;
+                    in.te_thickness = loss.trailing_edge_thickness;
+                    in.max_thickness = loss.max_thickness;
+                    in.max_camber_position = loss.max_camber_position;
+                    in.shape_factor = loss.shape_factor;
+                    in.tip_clearance = loss.tip_clearance;
+                    in.roughness = loss.roughness;
+                    b.loss_throat_width = loss.throat_width;
+                    b.loss_throat_position = loss.throat_position;
+                    in.viscosity = loss.viscosity;
+                }
+            }
             blades.push_back(b);
             stations.push_back({size_t(b.i1), size_t(b.i2)});
         }
@@ -2494,6 +2613,38 @@ namespace yams::api
                             res.warnings.push_back(std::move(w));
                     }
                 }
+        }
+        // the rows' losses: the coefficients taken, and what their models say
+        // of the solved flow (the stream lines they are asked on)
+        res.loss_coefficients.assign(pb.rows.size(), {});
+        for (size_t r = 0; r < pb.rows.size() && r < sc.bld_info_lst.size(); r++)
+        {
+            if (r < sc.loss_held.size())
+                res.loss_coefficients[r].assign(sc.loss_held[r].begin(), sc.loss_held[r].end());
+            const auto &bld = sc.bld_info_lst[r];
+            if (!bld.loss_model || !finite || sc.diverged)
+                continue;
+            const auto model = blade_models::loss(pb.rows[r].loss->model);
+            const size_t nj = g.nCols(), n_asked = bld.loss_mean_line ? 1 : nj;
+            // (each input keeps its own arrays)
+            std::vector<LossArrays> arrays(n_asked);
+            std::vector<std::pair<size_t, yams_loss_input>> inputs;
+            size_t n_out = 0, j_out = 0;
+            for (size_t q = 0; q < n_asked; q++)
+            {
+                const size_t j = bld.loss_mean_line ? nj / 2 : q;
+                inputs.emplace_back(j, loss_input(sc, bld, int(j), arrays[q]));
+                if (const double w = model.loss(&inputs.back().second); !(w >= 0.) || !std::isfinite(w))
+                    if (n_out++ == 0)
+                        j_out = j;
+            }
+            if (n_out > 0)
+                res.warnings.push_back(std::format(
+                    "blade row {}, loss model '{}': the solved flow is outside the model's domain on {} of {} stream line(s) asked (stream line "
+                    "{}): the loss coefficient stays where the iterations left it ({:.4f} there)",
+                    pb.rows[r].name, model.name, n_out, n_asked, j_out, res.loss_coefficients[r][j_out]));
+            if (auto w = detail::model_warning("loss", model, inputs, n_asked, pb.rows[r].name); !w.empty())
+                res.warnings.push_back(std::move(w));
         }
         if (res.floor_points > 0)
         {
