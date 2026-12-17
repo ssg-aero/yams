@@ -444,6 +444,32 @@ accessibles par le registre (`blade_models::deviation(nom).warn(entrée)`) mais
 ne sont relayés par aucun calcul : la déviation ne passe pas par
 `yams::api`.
 
+**Les pertes d'une rangée viennent du plugin** (interface version 3) : une
+cinquième sorte de modèle, `yams_loss_model`, rend le coefficient de perte
+d'une rangée sur une ligne de courant. yams lui donne (`yams_loss_input`) la
+ligne de courant à travers la rangée (abscisses, rayons, vitesses, angles
+métal, largeurs du canal, états statiques, du bord d'attaque au bord de
+fuite), le bord d'attaque aux parois, le gaz, le débit, et ce qu'il sait des
+aubes (nombres, épaisseurs, jeu, rugosité, col ; 0 quand ce n'est pas connu).
+Le coefficient est défini par l'interface, sans formule de modèle : la perte
+de pression totale relative, prise à l'état du bord d'attaque, rapportée à la
+pression totale relative moins la pression statique au bord d'attaque ; la
+pression totale d'un point de la rangée est celle sans perte multipliée par
+1 − ω̄ (pt1,rel − p1) / pt1,rel, part linéaire en m (la même entropie quel que
+soit le rayon du bord de fuite). Drapeaux : `YAMS_LOSS_ROTOR`,
+`YAMS_LOSS_CENTRIFUGAL` (refusés ailleurs par `make_case`),
+`YAMS_LOSS_MEAN_LINE` (modèle de ligne moyenne : interrogé sur la ligne de
+courant du milieu, son coefficient pris sur toutes). Côté `yams::api`,
+`BladeRow::loss` (`Loss`) porte soit le coefficient donné contre l'envergure,
+soit le nom du modèle et les données d'aube. Le solveur interroge le modèle au
+début de chaque itération, sur l'écoulement de la précédente, et avance de
+moitié vers sa réponse (`SolverCase::loss_relaxation`) ; une réponse non finie
+laisse le coefficient où il est, et `solve` le dit dans `Result::warnings`.
+`Result::loss_coefficients` donne les coefficients pris, par rangée et par
+ligne de courant. L'ancien `BladeInfo::omg_` (perte retirée de la pression
+totale absolue, rapportée à ρW²/2) reste tel quel pour qui construit son
+`SolverCase` à la main.
+
 **Chargement** : `yams::blade_models::load(chemin)`, ou la variable
 d'environnement `YAMS_BLADE_MODELS` lue au premier accès ; un programme peut
 aussi enregistrer ses propres tables (`register_models`). Chaque programme

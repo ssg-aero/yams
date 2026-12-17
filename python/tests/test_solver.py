@@ -205,6 +205,7 @@ def test_blade_models_registry():
     models = yams.blade_models()
     # yams' own distribution, whatever the plugins
     assert "linear" in models["slip_distribution"]
+    assert isinstance(models["loss"], list)
     with pytest.raises(ValueError):
         yams.slip_factor("nobody", 0., 12., 0.5, 1.)
     with pytest.raises(RuntimeError):

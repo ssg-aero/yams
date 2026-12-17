@@ -251,7 +251,17 @@ namespace yams
                             omg_ *= (g2.m - g_le.m) / (g_te.m - g_le.m);
                         }
                         auto P2is = g_le.Pt * std::pow(g2.Tt / g_le.Tt, ga / (ga - 1));
-                        g2.Pt = P2is - 0.5 * g_le.rho * omg_ * f_sqW(g_le);
+                        if (const auto &held = solver_case.loss_held; size_t(g2.iB) < held.size() && size_t(j) < held[g2.iB].size())
+                        {
+                            // A relative total pressure loss taken at the leading
+                            // edge (BladeInfo::loss): the same entropy at this
+                            // point, whatever its radius. Its share here, linear in m.
+                            const T share = held[g2.iB][j] * (g2.m - g_le.m) / (g_te.m - g_le.m);
+                            const T ptr = g_le.Ps * std::pow(T(1) + f_sqW(g_le) / (2 * g_le.Cp * g_le.Ts), g_le.ga / (g_le.ga - 1));
+                            g2.Pt = P2is * (1 - std::clamp(share * (ptr - g_le.Ps) / ptr, T(0), T(0.95)));
+                        }
+                        else
+                            g2.Pt = P2is - 0.5 * g_le.rho * omg_ * f_sqW(g_le);
                     }
                     else
                     {
@@ -371,6 +381,95 @@ namespace yams
         if (!bld.slip_distribution || !(bld.slip_pitch > 0))
             return (g(i, j).m - g(i1, j).m) / (g(i2, j).m - g(i1, j).m);
         return row_weight(bld.slip_distribution, g, i, i1, i2, j, bld.slip_pitch);
+    }
+
+    /// The arrays of a loss model's input (yams_loss_input), kept by the caller
+    struct LossArrays
+    {
+        std::vector<double> m, r, vm, wu, k, b, rho, ts, ps;
+    };
+
+    /// What a loss model is given on stream line j of blade row `bld`
+    /// (yams_loss_input): the row's own (BladeInfo::loss_base) with the stream
+    /// line and its flow on the grid, the leading edge at the walls, the gas and
+    /// the mass flow. Its arrays are `a`'s.
+    template <typename T>
+    yams_loss_input loss_input(const SolverCase<T> &solver_case, const BladeInfo<T> &bld, int j, LossArrays &a)
+    {
+        const auto &gi = *solver_case.gi;
+        const auto &g = *gi.g;
+        const int i1 = bld.i1, i2 = bld.i2, n = i2 - i1 + 1, nj = int(g.nCols());
+        for (auto *v : {&a.m, &a.r, &a.vm, &a.wu, &a.k, &a.b, &a.rho, &a.ts, &a.ps})
+            v->resize(n);
+        for (int q = 0; q < n; q++)
+        {
+            const auto &p = g(i1 + q, j);
+            a.m[q] = p.m;
+            a.r[q] = p.y;
+            a.vm[q] = p.Vm;
+            a.wu[q] = p.Vu - bld.omg * p.y;
+            a.k[q] = p.k;
+            a.b[q] = g(i1 + q, nj - 1).l;
+            a.rho[q] = p.rho;
+            a.ts[q] = p.Ts;
+            a.ps[q] = p.Ps;
+        }
+        yams_loss_input in = bld.loss_base;
+        in.n = n;
+        in.m = a.m.data(), in.r = a.r.data(), in.vm = a.vm.data(), in.wu = a.wu.data(), in.k = a.k.data();
+        in.b = a.b.data(), in.rho = a.rho.data(), in.ts = a.ts.data(), in.ps = a.ps.data();
+        in.l = g(i2, j).l / g(i2, nj - 1).l;
+        in.omega = bld.omg;
+        in.gamma = g(i1, j).ga;
+        in.r_gas = gi.R;
+        in.mass_flow = solver_case.inlet.Mf;
+        const auto &hub = g(i1, 0), &shroud = g(i1, nj - 1);
+        in.hub_r1 = hub.y, in.hub_vm1 = hub.Vm, in.hub_wu1 = hub.Vu - bld.omg * hub.y, in.hub_k1 = hub.k;
+        in.shroud_r1 = shroud.y, in.shroud_vm1 = shroud.Vm, in.shroud_wu1 = shroud.Vu - bld.omg * shroud.y, in.shroud_k1 = shroud.k;
+        return in;
+    }
+
+    /// The loss coefficients of the blade rows, held for the iteration that
+    /// starts (SolverCase::loss_held): the given ones (BladeInfo::loss), or a
+    /// model's of the current flow (BladeInfo::loss_model), under-relaxed.
+    template <typename T>
+    void hold_losses(SolverCase<T> &solver_case)
+    {
+        const auto &g = *solver_case.gi->g;
+        const size_t nj = g.nCols();
+        auto &held = solver_case.loss_held;
+        held.resize(solver_case.bld_info_lst.size());
+        LossArrays arrays;
+        for (size_t b = 0; b < held.size(); b++)
+        {
+            const auto &bld = solver_case.bld_info_lst[b];
+            if (!bld.has_loss())
+            {
+                held[b].clear();
+                continue;
+            }
+            held[b].resize(nj, T{});
+            if (!bld.loss_model)
+            {
+                for (size_t j = 0; j < nj; j++)
+                    held[b][j] = bld.loss(g(bld.i2, j).l / g(bld.i2, nj - 1).l);
+                continue;
+            }
+            auto move = [&](size_t j, size_t to)
+            {
+                const auto in = loss_input(solver_case, bld, int(j), arrays);
+                if (const double w = bld.loss_model(&in); w >= 0. && std::isfinite(w))
+                    held[b][to] += solver_case.loss_relaxation * (T(w) - held[b][to]);
+            };
+            if (bld.loss_mean_line)
+            {
+                move(nj / 2, 0);
+                std::fill(held[b].begin(), held[b].end(), held[b][0]);
+            }
+            else
+                for (size_t j = 0; j < nj; j++)
+                    move(j, j);
+        }
     }
 
     /// The slip factor of blade row `bld` on stream line j, for a trailing edge Vm
@@ -1313,6 +1412,8 @@ namespace yams
               if (const auto &bld = solver_case.bld_info_lst[b]; bld.has_slip())
                   for (size_t j = 0; j < nj; j++)
                       solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
+          // the rows' loss coefficients, held for the iteration
+          hold_losses(solver_case);
           try
           {
             // integrate radial eq equation and update gas properties

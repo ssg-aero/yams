@@ -159,6 +159,7 @@ PYBIND11_MODULE(yams, m)
               d["slip_distribution"] = blade_models::slip_distribution_names();
               d["incidence"] = blade_models::incidence_names();
               d["deviation"] = blade_models::deviation_names();
+              d["loss"] = blade_models::loss_names();
               return d;
           },
           "The plugins loaded and the names of their models, by kind");
