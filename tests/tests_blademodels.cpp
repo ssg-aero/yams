@@ -59,9 +59,12 @@ namespace
     // Loss models: a coefficient growing with the span, keeping the last input it
     // was given; one with no answer; one that warns
     yams_loss_input last_loss_input{};
+    // (its metal angles at the leading and trailing edges: the arrays do not outlive the call)
+    std::array<double, 2> last_loss_k{};
     double stub_loss(const yams_loss_input *in)
     {
         last_loss_input = *in;
+        last_loss_k = {in->k[0], in->k[in->n - 1]};
         return 0.05 + 0.1 * in->l;
     }
     double stub_loss_nan(const yams_loss_input *) { return std::nan(""); }
@@ -413,6 +416,19 @@ TEST_CASE("blademodels.loss")
             const double ptr = le.Ps * std::pow(1. + (le.Vm * le.Vm + wu * wu) / (2. * le.Cp * le.Ts), ex);
             const double ideal = le.Pt * std::pow(te.Tt / le.Tt, ex);
             CHECK(1. - te.Pt / ideal == doctest::Approx(w * (ptr - le.Ps) / ptr).epsilon(1e-3));
+            // the same from the static states alone (compressible): the relative
+            // total pressure at the trailing edge against the one the rothalpy
+            // gives without loss
+            if (res.solver_case.gi->rho_cst)
+                continue;
+            auto relative = [](const auto &p)
+            {
+                const double wu = p.Vu - p.omg * p.y, ttr = p.Ts + (p.Vm * p.Vm + wu * wu) / (2. * p.Cp);
+                return std::pair{ttr, p.Ps * std::pow(ttr / p.Ts, p.ga / (p.ga - 1.))};
+            };
+            const auto [tt1, pt1] = relative(le);
+            const auto [tt2, pt2] = relative(te);
+            CHECK(1. - pt2 / (pt1 * std::pow(tt2 / tt1, ex)) == doctest::Approx(w * (pt1 - le.Ps) / pt1).epsilon(2e-3));
         }
     };
     double pt_free{};
@@ -531,6 +547,27 @@ TEST_CASE("blademodels.loss")
             CHECK(last_loss_input.throat_area > 0.);
         }
     }
+    // a designed row: no metal angle yet, the model is given the flow's
+    {
+        auto pb = impeller();
+        pb.rows[0].metal_angle = nullptr;
+        pb.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
+        pb.rows[0].loss = Loss{.model = "stub_loss"};
+        last_loss_k = {};
+        const auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double l) { return 0.05 + 0.1 * l; });
+        // (the shroud's leading edge: against the rotation, as its relative flow)
+        CHECK(last_loss_k[0] < -0.5);
+        CHECK(last_loss_k[1] != 0.);
+    }
+    // a loss the solver cannot take whole: it says so
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.coefficient = [](double) { return 40.; }};
+        const auto res = solve(pb);
+        CHECK(std::ranges::any_of(res.warnings, [](const std::string &w) { return w.find("is not applied whole") != std::string::npos; }));
+    }
     // a mean line model: the middle stream line's coefficient on all
     {
         auto pb = impeller();
@@ -580,6 +617,10 @@ TEST_CASE("blademodels.loss")
         CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
         pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double) { return 1e-3; }, .throat_position = [](double) { return 1.1; }};
         CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss"};
+        pb.rows[0].blade_count = 0;
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].blade_count = 12;
         pb.rows[0].loss = Loss{.model = "stub_loss_rotor"};
         CHECK_NOTHROW(make_case(pb));
         pb.rows[0].rpm = 0.;

@@ -401,6 +401,9 @@ namespace yams
         const int i1 = bld.i1, i2 = bld.i2, n = i2 - i1 + 1, nj = int(g.nCols());
         for (auto *v : {&a.m, &a.r, &a.vm, &a.wu, &a.k, &a.b, &a.rho, &a.ts, &a.ps})
             v->resize(n);
+        // a designed row has no metal angle yet: its blades follow the flow
+        const bool designed = bld.mode != MeridionalBladeMode::DIRECT;
+        auto metal = [&](const auto &p) { return designed ? double(std::atan2(p.Vu - bld.omg * p.y, p.Vm)) : double(p.k); };
         for (int q = 0; q < n; q++)
         {
             const auto &p = g(i1 + q, j);
@@ -408,7 +411,7 @@ namespace yams
             a.r[q] = p.y;
             a.vm[q] = p.Vm;
             a.wu[q] = p.Vu - bld.omg * p.y;
-            a.k[q] = p.k;
+            a.k[q] = metal(p);
             a.b[q] = g(i1 + q, nj - 1).l;
             a.rho[q] = p.rho;
             a.ts[q] = p.Ts;
@@ -424,8 +427,8 @@ namespace yams
         in.r_gas = gi.R;
         in.mass_flow = solver_case.inlet.Mf;
         const auto &hub = g(i1, 0), &shroud = g(i1, nj - 1);
-        in.hub_r1 = hub.y, in.hub_vm1 = hub.Vm, in.hub_wu1 = hub.Vu - bld.omg * hub.y, in.hub_k1 = hub.k;
-        in.shroud_r1 = shroud.y, in.shroud_vm1 = shroud.Vm, in.shroud_wu1 = shroud.Vu - bld.omg * shroud.y, in.shroud_k1 = shroud.k;
+        in.hub_r1 = hub.y, in.hub_vm1 = hub.Vm, in.hub_wu1 = hub.Vu - bld.omg * hub.y, in.hub_k1 = metal(hub);
+        in.shroud_r1 = shroud.y, in.shroud_vm1 = shroud.Vm, in.shroud_wu1 = shroud.Vu - bld.omg * shroud.y, in.shroud_k1 = metal(shroud);
         in.throat_width = in.throat_m = in.throat_area = 0.;
         if (bld.loss_throat_width)
         {
@@ -476,6 +479,7 @@ namespace yams
         const size_t nj = g.nCols();
         auto &held = solver_case.loss_held;
         held.resize(solver_case.bld_info_lst.size());
+        solver_case.loss_change = T{};
         LossArrays arrays;
         for (size_t b = 0; b < held.size(); b++)
         {
@@ -496,7 +500,11 @@ namespace yams
             {
                 const auto in = loss_input(solver_case, bld, int(j), arrays);
                 if (const double w = bld.loss_model(&in); w >= 0. && std::isfinite(w))
-                    held[b][to] += solver_case.loss_relaxation * (T(w) - held[b][to]);
+                {
+                    const T step = solver_case.loss_relaxation * (T(w) - held[b][to]);
+                    held[b][to] += step;
+                    solver_case.loss_change = std::max(solver_case.loss_change, std::abs(step));
+                }
             };
             if (bld.loss_mean_line)
             {
@@ -1530,7 +1538,8 @@ namespace yams
                                                            "under {} (GridInfo::min_crossing_cos)",
                                                            i, j, g(i, j).cgp, gi.min_crossing_cos));
             // update convergence criteria
-            converged = delta_pos_moy < tol_pos;
+            // (and the models' loss coefficients have settled)
+            converged = delta_pos_moy < tol_pos && solver_case.loss_change <= solver_case.loss_tolerance;
             count_geom++;
           }
           catch (const SolverDivergence &e)
