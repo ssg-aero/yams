@@ -150,8 +150,9 @@ endif()
 #   find_package(yams 0.2 CONFIG REQUIRED)
 #   target_link_libraries(app PRIVATE yams::api)
 #   #include <meridionalapi.h>
-# The headers keep their flat names (#include <curvaturesolver.h>): they are
-# installed in their own include/yams directory, which only yams::api exposes.
+# The headers keep their names (#include <curvaturesolver.h>,
+# <gas/gasModel.h>): they are installed in their own include/yams directory,
+# which only yams::api exposes.
 # It links GBS::gbs only: neither VTK nor gbs-render, so none of the MSVC
 # options of the VTK targets (cmake/MsvcImportedOptions.cmake) reaches its
 # users.

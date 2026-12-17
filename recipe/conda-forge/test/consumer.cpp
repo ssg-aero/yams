@@ -4,9 +4,11 @@
 #include <streamtube.h>
 
 #include <cstdio>
+#include <exception>
 #include <numbers>
 
 int main()
+try
 {
     using yams::api::Curve2d;
     constexpr double deg = std::numbers::pi / 180.;
@@ -34,4 +36,9 @@ int main()
     const auto tube = yams::api::stream_tube(pb, res, pb.options.n_streams / 2);
     std::printf("stream tube %zu: %zu stations, %.3f kg/s\n", tube.stream_line, tube.stations.size(), tube.mass_flow);
     return tube.stations.size() >= 2 && tube.mass_flow > 0. ? 0 : 1;
+}
+catch (const std::exception &e)
+{
+    std::printf("yams::api: %s\n", e.what());
+    return 1;
 }
