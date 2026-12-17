@@ -271,6 +271,11 @@ namespace yams
         std::vector<std::vector<T>> loss_held;
         /// The share of a loss model's new coefficient taken at each iteration
         T loss_relaxation = 0.5;
+        /// The largest move of a model's loss coefficient as the last iteration
+        /// started (hold_losses), and the move under which the run may be said
+        /// converged
+        T loss_change = 0.;
+        T loss_tolerance = 1e-4;
     };
 
 

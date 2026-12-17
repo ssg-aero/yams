@@ -1900,6 +1900,8 @@ namespace yams::api
                 {
                     // (throws without such a model: no plugin, or an unknown name)
                     const auto model = blade_models::loss(loss.model);
+                    if (row.blade_count == 0)
+                        throw std::invalid_argument("yams: blade row " + row.name + " has no blade: no loss model there, give the loss coefficient");
                     auto rms = [](const std::vector<detail::Vec2> &st)
                     { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
                     const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
@@ -2622,6 +2624,26 @@ namespace yams::api
             if (r < sc.loss_held.size())
                 res.loss_coefficients[r].assign(sc.loss_held[r].begin(), sc.loss_held[r].end());
             const auto &bld = sc.bld_info_lst[r];
+            // a loss the solver did not take whole: it stops at loss_limit of
+            // the relative total pressure
+            if (finite && bld.has_loss() && !res.loss_coefficients[r].empty())
+            {
+                constexpr double loss_limit = 0.95;
+                size_t n_limit = 0, j_limit = 0;
+                for (size_t j = 0; j < g.nCols() && j < res.loss_coefficients[r].size(); j++)
+                {
+                    const auto &le = g(bld.i1, j);
+                    const double wu = le.Vu - bld.omg * le.y;
+                    const double ptr = le.Ps * std::pow(1. + (le.Vm * le.Vm + wu * wu) / (2. * le.Cp * le.Ts), le.ga / (le.ga - 1.));
+                    if (res.loss_coefficients[r][j] * (ptr - le.Ps) / ptr >= loss_limit && n_limit++ == 0)
+                        j_limit = j;
+                }
+                if (n_limit > 0)
+                    res.warnings.push_back(std::format(
+                        "blade row {}: the loss coefficient ({:.3f} at stream line {}) would take more than {:.0f} % of the relative total "
+                        "pressure on {} of {} stream line(s): the solver stops there, the coefficient is not applied whole",
+                        pb.rows[r].name, res.loss_coefficients[r][j_limit], j_limit, 100. * loss_limit, n_limit, g.nCols()));
+            }
             if (!bld.loss_model || !finite || sc.diverged)
                 continue;
             const auto model = blade_models::loss(pb.rows[r].loss->model);
@@ -2642,7 +2664,7 @@ namespace yams::api
                 res.warnings.push_back(std::format(
                     "blade row {}, loss model '{}': the solved flow is outside the model's domain on {} of {} stream line(s) asked (stream line "
                     "{}): the loss coefficient stays where the iterations left it ({:.4f} there)",
-                    pb.rows[r].name, model.name, n_out, n_asked, j_out, res.loss_coefficients[r][j_out]));
+                    pb.rows[r].name, model.name, n_out, n_asked, j_out, j_out < res.loss_coefficients[r].size() ? res.loss_coefficients[r][j_out] : 0.));
             if (auto w = detail::model_warning("loss", model, inputs, n_asked, pb.rows[r].name); !w.empty())
                 res.warnings.push_back(std::move(w));
         }
