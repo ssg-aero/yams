@@ -1,24 +1,34 @@
 # conda-forge recipe
 
-`recipe.yaml` + `conda_build_config.yaml` are the recipe submitted to
-[conda-forge/staged-recipes](https://github.com/conda-forge/staged-recipes).
-Once merged, conda-forge creates `conda-forge/yams-feedstock`, which becomes
-the reference copy (version bumps are then PRs by the autotick bot).
+The recipe of the conda-forge package **`yams-turbo`**
+(`micromamba install yams-turbo`), submitted to
+[conda-forge/staged-recipes](https://github.com/conda-forge/staged-recipes)
+(PR #36183). Once merged, conda-forge creates
+`conda-forge/yams-turbo-feedstock`, which becomes the reference copy (version
+bumps are then PRs by the autotick bot).
 
-## Submit
+The conda package is not named `yams`: that is another project on PyPI
+(Logilab's entity / relation schema library). Only the conda package has the
+other name: the Python module is `pyams.yams` and the CMake package `yams`.
 
-1. Merge the packaging changes into `master` and tag the release
-   (tags have no `v`): `git tag 0.2.0 && git push origin 0.2.0`.
-2. Fill in the sha256 of the GitHub archive:
+`LICENSE-SMTK.txt` is the license of Kitware's SMTK, from which
+`python/vtk_bind.h` is derived; the recipe packages it.
+
+## Release
+
+1. Tag the release on `master` (annotated, no `v`):
+   `git tag -a 0.2.1 -m "yams 0.2.1" && git push origin 0.2.1`.
+2. The sha256 of the GitHub archive, for the recipe:
 
    ```bash
-   curl -sL https://github.com/ssg-aero/yams/archive/refs/tags/0.2.0.tar.gz | shasum -a 256
+   curl -sL https://github.com/ssg-aero/yams/archive/refs/tags/0.2.1.tar.gz | sha256sum
    ```
 
-3. In a fork of `conda-forge/staged-recipes`, from `main`, copy this folder to
-   `recipes/yams/` and open a PR. Use the PR template checklist; ask
-   `@conda-forge/help-c-cpp` (or `@conda-forge/staged-recipes`) for review
-   once the CI is green.
+3. Before the feedstock exists: in a fork of `conda-forge/staged-recipes`,
+   copy `recipe.yaml`, `conda_build_config.yaml`, `LICENSE-SMTK.txt` and
+   `test/` to `recipes/yams-turbo/` and open a PR; the maintainers listed in
+   the recipe confirm in a comment, then ask for the review
+   (`@conda-forge/help-c-cpp, ready for review!`) once the CI is green.
 
 ## C++ use (Turbo Blade Forge)
 
@@ -35,7 +45,7 @@ The installed headers are `meridionalapi.h` and the ones it includes, no
 others. `yams::api` links neither VTK nor gbs-render, so none of the MSVC
 options of the VTK targets (`cmake/MsvcImportedOptions.cmake`) reaches an
 application built with clang++ on Windows. gbs' CMake package still looks for
-its own dependencies by their CMake packages: besides `yams`, the
+its own dependencies by their CMake packages: besides `yams-turbo`, the
 application's environment needs `cmake`, a C++23 compiler, `eigen`,
 `libboost-devel`, `tbb-devel`, `vtk-io-ffmpeg` and, with vtk 9.7.2,
 `fast_float 8.*` (VTK and libIGES come with gbs; vtk-base's CMake package
