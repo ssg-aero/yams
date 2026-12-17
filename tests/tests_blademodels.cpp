@@ -449,7 +449,7 @@ TEST_CASE("blademodels.loss")
         auto pb = impeller();
         pb.rows[0].splitter_count = 12;
         pb.rows[0].splitter_length = 0.5;
-        pb.rows[0].loss = Loss{.model = "stub_loss", .tip_clearance = 3e-4, .roughness = 2e-6, .throat_area = 1e-3,
+        pb.rows[0].loss = Loss{.model = "stub_loss", .tip_clearance = 3e-4, .roughness = 2e-6,
                                .leading_edge_thickness = 4e-4, .trailing_edge_thickness = 5e-4, .max_thickness = 1e-3,
                                .max_camber_position = 0.4, .shape_factor = 0.7, .viscosity = 1.7e-5};
         const auto res = solve(pb);
@@ -477,13 +477,59 @@ TEST_CASE("blademodels.loss")
         CHECK(in.z_effective == doctest::Approx(18.));
         CHECK(in.tip_clearance == 3e-4);
         CHECK(in.roughness == 2e-6);
-        CHECK(in.throat_area == 1e-3);
+        CHECK(in.throat_width == 0.);
+        CHECK(in.throat_m == 0.);
+        CHECK(in.throat_area == 0.);
         CHECK(in.le_thickness == 4e-4);
         CHECK(in.te_thickness == 5e-4);
         CHECK(in.max_thickness == 1e-3);
         CHECK(in.max_camber_position == 0.4);
         CHECK(in.shape_factor == 0.7);
         CHECK(in.viscosity == 1.7e-5);
+    }
+    // the throat: its width on the stream line, where it is, and the row's area
+    {
+        auto pb = impeller();
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double l) { return 4e-3 + 2e-3 * l; }};
+        auto res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[0];
+        // (the shroud's stream line) at the leading edge when its place is not given
+        CHECK(last_loss_input.throat_width == doctest::Approx(6e-3));
+        CHECK(last_loss_input.throat_m == doctest::Approx(g(i_le, nj - 1).m));
+        // blades x the widths across the leading edge, normal to the stream lines
+        {
+            double area = 0.;
+            for (size_t j = 0; j + 1 < nj; j++)
+            {
+                auto width = [&](size_t jj) { return 4e-3 + 2e-3 * g(i_te, jj).l / g(i_te, nj - 1).l; };
+                auto tangent = [&](size_t jj)
+                {
+                    const double dx = g(i_le + 1, jj).x - g(i_le, jj).x, dy = g(i_le + 1, jj).y - g(i_le, jj).y, d = std::hypot(dx, dy);
+                    return std::array{dx / d, dy / d};
+                };
+                const auto ta = tangent(j), tb = tangent(j + 1);
+                const double tx = 0.5 * (ta[0] + tb[0]), ty = 0.5 * (ta[1] + tb[1]);
+                const double dx = g(i_le, j + 1).x - g(i_le, j).x, dy = g(i_le, j + 1).y - g(i_le, j).y;
+                area += 0.5 * (width(j) + width(j + 1)) * std::abs(dx * ty - dy * tx) / std::hypot(tx, ty);
+            }
+            CHECK(last_loss_input.throat_area == doctest::Approx(12. * area).epsilon(1e-9));
+            // (about the mean width times the leading edge's length: the stations are close to normal there)
+            const double length = g(i_le, nj - 1).l;
+            CHECK(last_loss_input.throat_area == doctest::Approx(12. * 5e-3 * length).epsilon(0.1));
+        }
+        // further in the row
+        pb.rows[0].loss->throat_position = [](double l) { return 0.2 + 0.1 * l; };
+        res = solve(pb);
+        REQUIRE(res.status == Status::Converged);
+        {
+            const auto &g2 = *res.solver_case.gi->g;
+            const double m1 = g2(i_le, nj - 1).m, m2 = g2(i_te, nj - 1).m;
+            CHECK(last_loss_input.throat_m == doctest::Approx(m1 + 0.3 * (m2 - m1)));
+            CHECK(last_loss_input.throat_area > 0.);
+        }
     }
     // a mean line model: the middle stream line's coefficient on all
     {
@@ -527,6 +573,12 @@ TEST_CASE("blademodels.loss")
         pb.rows[0].loss = Loss{.coefficient = [](double l) { return 0.1 - 0.2 * l; }};
         CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
         pb.rows[0].loss = Loss{.model = "stub_loss", .tip_clearance = -1e-4};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double l) { return 1e-3 * (0.5 - l); }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_position = [](double) { return 0.1; }};
+        CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
+        pb.rows[0].loss = Loss{.model = "stub_loss", .throat_width = [](double) { return 1e-3; }, .throat_position = [](double) { return 1.1; }};
         CHECK_THROWS_AS(make_case(pb), std::invalid_argument);
         pb.rows[0].loss = Loss{.model = "stub_loss_rotor"};
         CHECK_NOTHROW(make_case(pb));

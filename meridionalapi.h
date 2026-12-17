@@ -123,13 +123,23 @@ namespace yams::api
         /// For the models that take them (yams_loss_input), 0 when not known:
         double tip_clearance{0.};          ///< gap between the blades and the wall they do not hold to, m (0: shrouded)
         double roughness{0.};              ///< of the walls and blades, m
-        double throat_area{0.};            ///< of the whole row's passages, m2
         double leading_edge_thickness{0.}; ///< m
         double trailing_edge_thickness{0.};///< m
         double max_thickness{0.};          ///< m
         double max_camber_position{0.};    ///< over the chord
         double shape_factor{0.};           ///< the profile family's
         double viscosity{1.81e-5};         ///< the gas' dynamic viscosity, Pa s
+        /// The throat's width against the relative span l in [0, 1], m: the
+        /// smallest distance between two neighbouring blades on the stream
+        /// surface at that span, a true length. Empty: not known. A model is
+        /// given the width on its stream line and the area of the row's
+        /// throats, blade_count times the width integrated across the stream
+        /// lines (yams_loss_input).
+        std::function<double(double l)> throat_width;
+        /// Where the throat is along the row against the relative span, as a
+        /// share of the stream line's meridional length in the row, 0 the
+        /// leading edge to 1 the trailing edge. Empty: at the leading edge.
+        std::function<double(double l)> throat_position;
     };
 
     /// What a blade row is designed for (BladeRow::design), in place of its metal
@@ -1865,12 +1875,20 @@ namespace yams::api
             {
                 const auto &loss = *row.loss;
                 for (const auto &[what, value] : {std::pair{"tip clearance", loss.tip_clearance}, {"roughness", loss.roughness},
-                                                  {"throat area", loss.throat_area}, {"leading edge thickness", loss.leading_edge_thickness},
+                                                  {"leading edge thickness", loss.leading_edge_thickness},
                                                   {"trailing edge thickness", loss.trailing_edge_thickness}, {"largest thickness", loss.max_thickness},
                                                   {"position of the largest camber", loss.max_camber_position}, {"shape factor", loss.shape_factor},
                                                   {"viscosity", loss.viscosity}})
                     if (!(value >= 0.) || !std::isfinite(value))
                         throw std::invalid_argument(std::string("yams: blade row ") + row.name + "'s loss: its " + what + " is negative or not a number");
+                if (loss.throat_position && !loss.throat_width)
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: a throat's position without its width");
+                if (loss.throat_width && !std::ranges::all_of(std::views::iota(0, 21), [&f = loss.throat_width](int d)
+                                                              { const double o = f(d / 20.); return o > 0. && std::isfinite(o); }))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: its throat width is not positive");
+                if (loss.throat_position && !std::ranges::all_of(std::views::iota(0, 21), [&f = loss.throat_position](int d)
+                                                                 { const double x = f(d / 20.); return x >= 0. && x <= 1.; }))
+                    throw std::invalid_argument("yams: blade row " + row.name + "'s loss: its throat's position is outside [0, 1]");
                 if (loss.coefficient)
                 {
                     if (!std::ranges::all_of(std::views::iota(0, 21), [&f = loss.coefficient](int d)
@@ -1905,7 +1923,8 @@ namespace yams::api
                     in.shape_factor = loss.shape_factor;
                     in.tip_clearance = loss.tip_clearance;
                     in.roughness = loss.roughness;
-                    in.throat_area = loss.throat_area;
+                    b.loss_throat_width = loss.throat_width;
+                    b.loss_throat_position = loss.throat_position;
                     in.viscosity = loss.viscosity;
                 }
             }

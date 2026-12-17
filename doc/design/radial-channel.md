@@ -451,6 +451,12 @@ ligne de courant à travers la rangée (abscisses, rayons, vitesses, angles
 métal, largeurs du canal, états statiques, du bord d'attaque au bord de
 fuite), le bord d'attaque aux parois, le gaz, le débit, et ce qu'il sait des
 aubes (nombres, épaisseurs, jeu, rugosité, col ; 0 quand ce n'est pas connu).
+Le col est donné à yams par sa largeur en fonction de l'envergure
+(`Loss::throat_width`, la plus petite distance entre deux aubes voisines sur
+la surface de courant) et sa place le long de la rangée
+(`Loss::throat_position`, au bord d'attaque par défaut) ; un modèle reçoit la
+largeur sur sa ligne de courant, son abscisse méridienne, et l'aire des cols
+de la rangée, que yams intègre à travers les lignes de courant.
 Le coefficient est défini par l'interface, sans formule de modèle : la perte
 de pression totale relative, prise à l'état du bord d'attaque, rapportée à la
 pression totale relative moins la pression statique au bord d'attaque ; la

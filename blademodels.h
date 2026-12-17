@@ -161,7 +161,14 @@ typedef struct yams_loss_input
     double shape_factor;        ///< the profile family's (Ksh; 0 when not known)
     double tip_clearance;       ///< gap between the blades and the wall they do not hold to, m (0: none, shrouded)
     double roughness;           ///< of the walls and blades, m (0: smooth)
-    double throat_area;         ///< of the whole row's passages, m2 (0 when not known)
+    /// The throat, when the row's is known (all three 0 when it is not): the
+    /// smallest distance between two neighbouring blades on this stream line's
+    /// surface, m; the meridional abscissa where it is (as `m`); and the area
+    /// of the whole row's throats, m2: z_full times the width integrated from
+    /// hub to shroud, across the stream lines
+    double throat_width;
+    double throat_m;
+    double throat_area;
 } yams_loss_input;
 
 /// yams_loss_model::flags

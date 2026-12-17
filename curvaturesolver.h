@@ -426,6 +426,43 @@ namespace yams
         const auto &hub = g(i1, 0), &shroud = g(i1, nj - 1);
         in.hub_r1 = hub.y, in.hub_vm1 = hub.Vm, in.hub_wu1 = hub.Vu - bld.omg * hub.y, in.hub_k1 = hub.k;
         in.shroud_r1 = shroud.y, in.shroud_vm1 = shroud.Vm, in.shroud_wu1 = shroud.Vu - bld.omg * shroud.y, in.shroud_k1 = shroud.k;
+        in.throat_width = in.throat_m = in.throat_area = 0.;
+        if (bld.loss_throat_width)
+        {
+            // the throat on stream line jj: its width, its meridional abscissa,
+            // its point of the meridional plane and the stream line's direction there
+            struct Throat
+            {
+                double width, m, x, y, tx, ty;
+            };
+            auto throat = [&](int jj)
+            {
+                const double l = g(i2, jj).l / g(i2, nj - 1).l;
+                const double share = bld.loss_throat_position ? std::clamp(double(bld.loss_throat_position(l)), 0., 1.) : 0.;
+                const double m = g(i1, jj).m + share * (g(i2, jj).m - g(i1, jj).m);
+                int i = i1;
+                while (i < i2 - 1 && g(i + 1, jj).m < m)
+                    i++;
+                const auto &p = g(i, jj), &q = g(i + 1, jj);
+                const double u = q.m > p.m ? std::clamp((m - p.m) / (q.m - p.m), 0., 1.) : 0.;
+                const double dx = q.x - p.x, dy = q.y - p.y, d = std::hypot(dx, dy);
+                return Throat{double(bld.loss_throat_width(l)), m, p.x + u * dx, p.y + u * dy, d > 0. ? dx / d : 1., d > 0. ? dy / d : 0.};
+            };
+            const auto here = throat(j);
+            in.throat_width = here.width;
+            in.throat_m = here.m;
+            // the row's throats: the widths integrated across the stream lines,
+            // on the lengths normal to them
+            auto a = throat(0);
+            for (int jj = 1; jj < nj; jj++)
+            {
+                const auto b = throat(jj);
+                const double dx = b.x - a.x, dy = b.y - a.y, tx = 0.5 * (a.tx + b.tx), ty = 0.5 * (a.ty + b.ty);
+                in.throat_area += 0.5 * (a.width + b.width) * std::abs(dx * ty - dy * tx) / std::hypot(tx, ty);
+                a = b;
+            }
+            in.throat_area *= in.z_full;
+        }
         return in;
     }
 

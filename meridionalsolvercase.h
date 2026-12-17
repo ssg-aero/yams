@@ -162,6 +162,12 @@ namespace yams
         /// loss_model is a mean line model (YAMS_LOSS_MEAN_LINE): asked on the
         /// middle stream line, its coefficient is taken on all
         bool loss_mean_line{false};
+        /// The throat for loss_model, when known: its width (the smallest
+        /// distance between two neighbouring blades on the stream surface, m)
+        /// and its place along the row (share of the stream line's meridional
+        /// length in the row; not given: the leading edge), against the
+        /// relative span l
+        std::function<T(T)> loss_throat_width, loss_throat_position;
         bool has_loss() const { return bool(loss) || bool(loss_model); }
         /// How the slip sets in along the row (slip_weight): the share of the
         /// trailing edge's slip angle at each point, from a blade models plugin
