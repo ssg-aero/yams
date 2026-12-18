@@ -13,7 +13,8 @@ namespace yams
 {
 
     /// How the solver computes what it integrates across a station
-    /// (GridInfo::kernels): the results are the same, the time is not.
+    /// (GridInfo::kernels): the results are the same (to the last bit, or but
+    /// for the rounding: see each), the time is not.
     enum class SolverKernels
     {
         /// The solver as it was written: the reference the others are measured
@@ -30,6 +31,25 @@ namespace yams
         /// product and a sum into one operation, -march=native, may round one
         /// of the two differently).
         Cached,
+        /// Cached, and the same quantities written with fewer elementary
+        /// functions. The results are no longer Reference's to the last bit:
+        /// each rewriting is exact in real numbers and differs by rounding
+        /// (about 1e-16 relative per operation).
+        /// - The gas: x^k as exp(k log(x)), and 1 where x is 1 (no work between
+        ///   two stations); the entropy from the total conditions, which it is
+        ///   a function of (cp log(Tt / Tref) - R log(Pt / Pref), gamma /
+        ///   (gamma - 1) being cp / R), instead of from the static ones at each
+        ///   evaluation, and the upstream point's where the total conditions
+        ///   are its.
+        /// - The angles: the tangent, sine and cosine of an angle that is the
+        ///   atan2 of two velocities, from the velocities; tan(beta) as
+        ///   sin(beta) / cos(beta); no function of a null lean angle.
+        /// Where the flow is not physical (a static temperature that is not
+        /// positive) the entropy is not a number, as Reference's, and the run
+        /// stops as Reference's does; the pressure there is not a number either
+        /// (Reference's is one when gamma / (gamma - 1) is a whole number). A
+        /// run that diverges may not do it at the same iteration.
+        Algebraic,
     };
 
     template <typename T>
@@ -97,7 +117,8 @@ namespace yams
         /// every iteration once the stream lines have moved (SolverDivergence under
         /// it; at 0, only a flow along or back across a station is stopped)
         T min_crossing_cos = 0.;
-        /// How the stations' kernels are computed: the results do not depend on it
+        /// How the stations' kernels are computed: the results do not depend on
+        /// it but for the rounding (SolverKernels)
         SolverKernels kernels = SolverKernels::Reference;
     };
 

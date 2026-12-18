@@ -216,15 +216,21 @@ namespace yams
     /// those the points have, for a caller that knows they would come out the
     /// same: neither the station's swirl, nor its points' gamma, nor what is
     /// upstream have changed since they were computed), then the static ones.
-    /// @return whether a point's gamma changed (it weighs in the total
-    /// pressure: totals computed before the call are then out of date)
+    /// @return whether totals computed before the call are out of date: a
+    /// point's gamma changed (it weighs in the total pressure), or, with
+    /// SolverKernels::Algebraic, a point's entropy, set with the totals, was
+    /// made not a number (a static temperature that is not positive)
     template <typename T>
     bool compute_gas_properties(SolverCase<T> &solver_case, int i, bool totals = true)
     {
         auto &gi = *solver_case.gi;
         auto &g = *gi.g;
         auto nj = g.nCols();
-        bool ga_changed = false;
+        bool ga_changed = false, totals_stale = false;
+        // (SolverKernels::Algebraic) x^k, and the entropy of total conditions
+        const bool algebraic = gi.kernels == SolverKernels::Algebraic;
+        auto power = [algebraic](T x, T k) { return !algebraic ? std::pow(x, k) : x == T(1) ? T(1) : std::exp(k * std::log(x)); };
+        auto entropy = [&gi](const auto &gp) { return gp.Cp * std::log(gp.Tt / gi.Tref) - gi.R * std::log(gp.Pt / gi.Pref); };
 
         if (i != 0 && totals) // except inlet
         {
@@ -242,7 +248,7 @@ namespace yams
                 auto ga = 0.5 * (g1.ga + g2.ga);
                 if(g2.iB<0)
                 {
-                    auto P2is = g1.Pt * std::pow(g2.Tt / g1.Tt, ga / (ga - 1));
+                    auto P2is = g1.Pt * power(g2.Tt / g1.Tt, ga / (ga - 1));
                     g2.Pt = P2is - 0.5 * g1.rho * g1.omg_ * f_sqW(g1);
                 }
                 else
@@ -259,14 +265,14 @@ namespace yams
                             omg_ = solver_case.bld_info_lst[g2.iB].omg_(g_le.l / g(i1, nj - 1).l);
                             omg_ *= (g2.m - g_le.m) / (g_te.m - g_le.m);
                         }
-                        auto P2is = g_le.Pt * std::pow(g2.Tt / g_le.Tt, ga / (ga - 1));
+                        auto P2is = g_le.Pt * power(g2.Tt / g_le.Tt, ga / (ga - 1));
                         if (const auto &held = solver_case.loss_held; size_t(g2.iB) < held.size() && size_t(j) < held[g2.iB].size())
                         {
                             // A relative total pressure loss taken at the leading
                             // edge (BladeInfo::loss): the same entropy at this
                             // point, whatever its radius. Its share here, linear in m.
                             const T share = held[g2.iB][j] * (g2.m - g_le.m) / (g_te.m - g_le.m);
-                            const T ptr = g_le.Ps * std::pow(T(1) + f_sqW(g_le) / (2 * g_le.Cp * g_le.Ts), g_le.ga / (g_le.ga - 1));
+                            const T ptr = g_le.Ps * power(T(1) + f_sqW(g_le) / (2 * g_le.Cp * g_le.Ts), g_le.ga / (g_le.ga - 1));
                             g2.Pt = P2is * (1 - std::clamp(share * (ptr - g_le.Ps) / ptr, T(0), T(0.95)));
                         }
                         else
@@ -274,10 +280,15 @@ namespace yams
                     }
                     else
                     {
-                        auto P2is = g1.Pt * std::pow(g2.Tt / g1.Tt, ga / (ga - 1));
+                        auto P2is = g1.Pt * power(g2.Tt / g1.Tt, ga / (ga - 1));
                         g2.Pt = P2is - 0.5 * g1.rho * g1.omg_ * f_sqW(g1);
                     }
                 }
+                // the entropy is that of the total conditions: the upstream
+                // point's when they are its (but the inlet's, which is that of
+                // its static conditions as given, and one that is not a number)
+                if (algebraic)
+                    g2.s = i > 1 && g2.Tt == g1.Tt && g2.Pt == g1.Pt && g2.Cp == g1.Cp && g1.s == g1.s ? g1.s : entropy(g2);
             }
         }
 
@@ -287,7 +298,7 @@ namespace yams
             auto &gp = g(i, j);
             // TODO use Coolprop
             gp.Ts = gp.Tt - f_sqV(gp) / 2. / gp.Cp;
-            gp.Ps = gp.Pt * std::pow(gp.Ts / gp.Tt, gp.ga / (gp.ga - 1));
+            gp.Ps = gp.Pt * power(gp.Ts / gp.Tt, gp.ga / (gp.ga - 1));
             // gp.rho = gp.rho + 0.01*(gp.Ps / gi.R / gp.Ts-gp.rho);
             // TODO update cp
             const T ga = 1. / (1. - gi.R / gp.Cp);
@@ -295,9 +306,21 @@ namespace yams
             gp.ga = ga;
             // Compute entropy rise
             // TODO compute elementary entropy rises from different losses and then compute Ps then Pt
-            gp.s = gp.Cp * std::log(gp.Ts / gi.Tref) - gi.R * std::log(gp.Ps/gi.Pref);
+            // (Algebraic: the entropy is set with the total conditions above.
+            // But at the inlet, where they are given, not computed here, and
+            // may have been set with another gamma (apply_bc); and at a point
+            // whose static temperature is not positive: its entropy is not a
+            // number, as with the other kernels, so that the run stops where
+            // theirs does, and its totals are to be computed again)
+            if (!algebraic || i == 0)
+                gp.s = gp.Cp * std::log(gp.Ts / gi.Tref) - gi.R * std::log(gp.Ps/gi.Pref);
+            else if (!(gp.Ts > T(0)))
+            {
+                gp.s = std::numeric_limits<T>::quiet_NaN();
+                totals_stale = true;
+            }
         }
-        return ga_changed;
+        return ga_changed || totals_stale;
     }
 
     /// The gradients across station i that the radial equilibrium takes.
@@ -375,6 +398,7 @@ namespace yams
         struct EqVuCached
         {
             const StationScratch<T> *c;
+            bool algebraic = false; ///< the flow angle's sine and cosine from the velocities
             T operator()(const auto &g, const auto &, size_t i, size_t j, auto, auto) const
             {
                 const auto &gp = g(i, j);
@@ -386,7 +410,13 @@ namespace yams
                 auto K2 = gp.y > 0. ? -gp.Vu / gp.y * gp.drVu_dl : 0.;
                 auto K3 = sgp * gp.Vm * gp.Vm * gp.dlnVm_dm;
                 T K4 = 0.;
-                if (gp.ds_dm != 0.)
+                if (gp.ds_dm != 0. && algebraic && abs(gp.Vm) > 1e-1)
+                {
+                    const T v = std::sqrt(gp.Vu * gp.Vu + gp.Vm * gp.Vm);
+                    const T cb = gp.Vm / v, sb = gp.Vu / v;
+                    K4 = (cb * sgp + te * sb) * gp.Ts * cb * gp.ds_dm;
+                }
+                else if (gp.ds_dm != 0.)
                 {
                     auto beta = abs(gp.Vm) > 1e-1 ? atan2(gp.Vu, gp.Vm) : std::numbers::pi / 2.;
                     auto cb = cos(beta);
@@ -452,18 +482,43 @@ namespace yams
         c.te.resize(nj), c.tb.resize(nj);
         if (with_beta)
             c.ce.resize(nj), c.sp.resize(nj), c.cg.resize(nj), c.cb.resize(nj), c.sb.resize(nj);
+        const bool algebraic = gi.kernels == SolverKernels::Algebraic;
+        // (cap_angle's limit: a beta under it was not capped)
+        const T beta_cap = 80 * (std::numbers::pi_v<T> / 180);
         for (size_t j = 0; j < nj; j++)
         {
             const auto &gp = g(i, j);
-            c.te[j] = tan(gp.eps);
-            c.tb[j] = tan(gp.bet);
+            if (!algebraic)
+            {
+                c.te[j] = tan(gp.eps);
+                c.tb[j] = tan(gp.bet);
+                if (with_beta)
+                {
+                    c.ce[j] = cos(gp.eps);
+                    c.sp[j] = sin(gp.phi);
+                    c.cg[j] = cos(gp.gam);
+                    c.cb[j] = cos(gp.bet);
+                    c.sb[j] = sin(gp.bet);
+                }
+                continue;
+            }
+            c.te[j] = gp.eps == T(0) ? T(0) : tan(gp.eps);
             if (with_beta)
             {
-                c.ce[j] = cos(gp.eps);
+                c.ce[j] = gp.eps == T(0) ? T(1) : cos(gp.eps);
                 c.sp[j] = sin(gp.phi);
                 c.cg[j] = cos(gp.gam);
                 c.cb[j] = cos(gp.bet);
                 c.sb[j] = sin(gp.bet);
+                c.tb[j] = c.sb[j] / c.cb[j];
+            }
+            else
+            {
+                // with eq_vu, beta is the relative flow angle of the station's
+                // swirl and Vm, atan2(Vu - omega r, Vm) (capped at a leading
+                // edge in direct mode): its tangent is their ratio
+                const T wu = gp.Vu - gp.y * gp.omg;
+                c.tb[j] = gp.Vm > T(0) && std::abs(gp.bet) < beta_cap && gp.bet == gp.bet ? wu / gp.Vm : tan(gp.bet);
             }
         }
         // the totals just computed stay good while the swirl is not set again,
@@ -473,7 +528,7 @@ namespace yams
         if constexpr (with_beta)
             integrate_RK2_vm_sheet(vmi, i, gi, detail::EqBetCached<T>{&c}, integrate);
         else
-            integrate_RK2_vm_sheet(vmi, i, gi, detail::EqVuCached<T>{&c}, integrate);
+            integrate_RK2_vm_sheet(vmi, i, gi, detail::EqVuCached<T>{&c, algebraic}, integrate);
         return c.tb.data();
     }
 

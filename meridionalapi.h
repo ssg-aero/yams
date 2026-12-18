@@ -433,7 +433,8 @@ namespace yams::api
         /// for nearly twice the iterations.
         double curvature_blend{0.2};
         /// How the stations' kernels are computed (GridInfo::kernels): the
-        /// results do not depend on it, the time does. Reference by default.
+        /// results do not depend on it but for the rounding (SolverKernels), the
+        /// time does. Reference by default.
         SolverKernels kernels{SolverKernels::Reference};
         /// The flow must cross the computing stations: cos(phi + gamma), the
         /// meridional velocity's component normal to the station, at least this on

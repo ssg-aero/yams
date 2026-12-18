@@ -3,13 +3,15 @@
 // measured against. Not a test: built with -DBUILD_BENCH=ON, run by hand.
 //
 //   bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...]
-//                [--kernels=reference,cached] [--csv=file]
+//                [--kernels=reference,cached,algebraic] [--csv=file]
 //
 // --kernels: the solver's kernels to measure (yams::SolverKernels), the
 // reference alone by default. The others are compared with the first: how
 // many times faster their iteration is, and how many values of the case
-// their run ends on are not the first's (0: the same results to the last bit;
-// otherwise the bench ends with code 1).
+// their run ends on are not the first's (0: the same results to the last
+// bit, which "cached" must give the reference: otherwise the bench ends with
+// code 1), and how far the flow and the grid are from the first's ("algebraic"
+// gives the same results but for the rounding).
 //
 // For each case and size (stations x stream lines):
 // - the run: curvature_solver on a new case, stopped after --iters iterations
@@ -115,6 +117,33 @@ namespace
         n += a.loss_held != b.loss_held;
         n += a.gi->vm_floor != b.gi->vm_floor;
         return n;
+    }
+
+    /// How far the flow and the grid of `a` are from those of `b`: the largest
+    /// relative difference of Vm, of Ps, and of the points' positions over
+    /// the largest radius (not a number when a value is not finite)
+    struct Deviation
+    {
+        double vm{}, ps{}, position{};
+    };
+    Deviation deviation(const Case &a, const Case &b)
+    {
+        const auto &ga = *a.gi->g, &gb = *b.gi->g;
+        Deviation d;
+        double r_max = 0.;
+        auto worst = [](double &m, double v) { m = v > m || v != v ? v : m; };
+        for (size_t i = 0; i < ga.nRows(); i++)
+            for (size_t j = 0; j < ga.nCols(); j++)
+            {
+                const auto &p = ga(i, j), &q = gb(i, j);
+                worst(d.vm, std::abs(p.Vm - q.Vm) / std::abs(q.Vm));
+                worst(d.ps, std::abs(p.Ps - q.Ps) / std::abs(q.Ps));
+                worst(d.position, std::abs(p.x - q.x));
+                worst(d.position, std::abs(p.y - q.y));
+                r_max = std::max(r_max, std::abs(q.y));
+            }
+        d.position /= r_max;
+        return d;
     }
 
     constexpr std::array phase_names{"models", "gradients", "stations", "relocation", "blade_info", "metrics"};
@@ -308,7 +337,7 @@ namespace
     }
 
     constexpr auto usage = "bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...] "
-                           "[--kernels=reference,cached] [--csv=file]";
+                           "[--kernels=reference,cached,algebraic] [--csv=file]";
     constexpr std::array option_names{"threads", "iters", "reps", "case", "sizes", "kernels", "csv"};
 
     int run(int argc, char **argv);
@@ -351,8 +380,10 @@ int run(int argc, char **argv)
                 kernels.emplace_back(s, yams::SolverKernels::Reference);
             else if (s == "cached")
                 kernels.emplace_back(s, yams::SolverKernels::Cached);
+            else if (s == "algebraic")
+                kernels.emplace_back(s, yams::SolverKernels::Algebraic);
             else
-                throw std::invalid_argument("--kernels: no kernels '" + s + "' (reference, cached)");
+                throw std::invalid_argument("--kernels: no kernels '" + s + "' (reference, cached, algebraic)");
         if (kernels.empty())
             throw std::invalid_argument("--kernels: none given");
     }
@@ -389,7 +420,8 @@ int run(int argc, char **argv)
         for (const auto *p : phase_names)
             csv << ",t_" << p << "_s";
         csv << ",replay_differences,t_eq_massflow_sweep_s,t_gas_sweep_s,t_massflow_sweep_s"
-               ",speedup_on_first_kernels,differences_with_first_kernels\n";
+               ",speedup_on_first_kernels,differences_with_first_kernels,iterations_more_than_first,"
+               "vm_relative_difference,ps_relative_difference,position_difference\n";
     }
     bool failed = false; // a case that threw, or whose replay is not the run
     std::printf("threads %d, at most %zu iterations, best of %zu\n", threads, iters, reps);
@@ -464,13 +496,22 @@ int run(int argc, char **argv)
                 // against the first kernels of the list
                 double speedup = 1.;
                 size_t differences_with_first = 0;
+                Deviation far;
+                long iterations_more = 0;
                 if (first.last)
                 {
                     speedup = first.t_run / std::max<size_t>(first.iterations, 1) / t_it;
                     differences_with_first = (m.iterations != first.iterations) + differences(*m.last, *first.last);
+                    far = deviation(*m.last, *first.last);
+                    iterations_more = static_cast<long>(m.iterations) - static_cast<long>(first.iterations);
                     std::printf("  %.2f times faster than %s; %zu values of its results differ\n", speedup, kernels.front().first.c_str(),
                                 differences_with_first);
                     if (differences_with_first > 0)
+                        std::printf("    %+ld iterations; largest relative difference: Vm %.1e, Ps %.1e, positions %.1e of the largest radius\n",
+                                    iterations_more, far.vm, far.ps, far.position);
+                    // (Reference and Cached are the same to the last bit)
+                    if (differences_with_first > 0 && kernel != yams::SolverKernels::Algebraic &&
+                        kernels.front().second != yams::SolverKernels::Algebraic)
                     {
                         std::fprintf(stderr, "bench_solver: %s %zux%zu: the results of %s are not those of %s (%zu values differ)\n",
                                      name.c_str(), m.ni, m.nj, kernel_name.c_str(), kernels.front().first.c_str(), differences_with_first);
@@ -498,9 +539,10 @@ int run(int argc, char **argv)
                     else
                         csv << std::string(phase_names.size() + 4, ',');
                     if (first.last && &kernel != &kernels.front().second)
-                        csv << ',' << speedup << ',' << differences_with_first;
+                        csv << ',' << speedup << ',' << differences_with_first << ',' << iterations_more << ',' << far.vm << ','
+                            << far.ps << ',' << far.position;
                     else
-                        csv << ",,";
+                        csv << ",,,,,,";
                     csv << '\n';
                 }
                 if (!first.last)
