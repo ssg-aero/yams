@@ -179,3 +179,32 @@ ratios hold from one run of the bench to another within 0.03):
   last bit: the sine, cosine and tangent of an angle that is itself an
   `atan2` taken from the two velocities, without the angle; the logarithms
   of the entropy from those of the total conditions.
+
+## 6. On 16 threads
+
+`bench_solver --threads=16 --kernels=reference,cached --reps=7`, the
+machine's load at 34 to 38 of 64 cores:
+
+| Case | Grid | Reference | Stations | Relocation | Metrics | Cached | Times faster |
+|---|---|---|---|---|---|---|---|
+| Rotor 37 | 31 x 11 | 0.46 ms | 66 % | 13 % | 12 % | 0.38 ms | 1.24 |
+| Rotor 37 | 61 x 21 | 1.90 ms | 79 % | 6 % | 11 % | 1.49 ms | 1.28 |
+| Rotor 37 | 121 x 41 | 7.46 ms | 78 % | 7 % | 12 % | 5.94 ms | 1.25 |
+| Rotor 37 | 241 x 81 | 26.3 ms | 71 % | 7 % | 13 % | 20.6 ms | 1.27 |
+| Centrifugal | 30 x 11 | 0.47 ms | 64 % | 12 % | 12 % | 0.42 ms | 1.11 |
+| Centrifugal | 62 x 21 | 1.67 ms | 72 % | 6 % | 13 % | 1.49 ms | 1.12 |
+| Centrifugal | 121 x 41 | 7.37 ms | 79 % | 7 % | 12 % | 6.58 ms | 1.12 |
+| Centrifugal | 241 x 81 | 28.8 ms | 77 % | 7 % | 11 % | 25.7 ms | 1.12 |
+| Propeller | 31 x 11 | 0.51 ms | 69 % | 11 % | 11 % | 0.41 ms | 1.26 |
+| Propeller | 61 x 21 | 1.72 ms | 77 % | 6 % | 12 % | 1.35 ms | 1.27 |
+| Propeller | 121 x 41 | 6.84 ms | 72 % | 7 % | 12 % | 5.31 ms | 1.29 |
+| Propeller | 241 x 81 | 23.8 ms | 72 % | 10 % | 12 % | 18.7 ms | 1.28 |
+
+- Sixteen threads make the iteration 1.1 to 1.3 times faster than one (the
+  times of section 2, taken under another load): only the relocation runs in
+  parallel, and it falls from about 30 % of the iteration to 6 to 13 %.
+- The stations' march, which goes from one station to the next, is then 64
+  to 79 % of the iteration, and the metrics, not parallel either, 11 to
+  13 %: what the kernels gain weighs more, 1.24 to 1.29 on the axial cases.
+- The results of `Cached` are `Reference`'s to the last bit on several
+  threads too.
