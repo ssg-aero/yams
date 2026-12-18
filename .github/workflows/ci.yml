@@ -1,7 +1,8 @@
 # ============================================================
 # CI — Build & Test (multi-platform)
 # ============================================================
-# Runs on every push/PR to master or dev.
+# Runs on every push/PR to master or dev, and to feat/vectorized-solver, the
+# integration branch of the vectorized solver, while it lives.
 # Builds the yams executable, the C++ tests (doctest) and the Python
 # bindings (pyams.yams), then runs the C++ tests (ctest) and the Python
 # tests (pytest) on Linux, Windows and macOS in parallel.
@@ -30,9 +31,9 @@
 
 on:
   push:
-    branches: [master, dev]
+    branches: [master, dev, feat/vectorized-solver]
   pull_request:
-    branches: [master, dev]
+    branches: [master, dev, feat/vectorized-solver]
   workflow_dispatch:   # allow manual re-runs from the Actions tab / gh CLI
 
 name: CI
