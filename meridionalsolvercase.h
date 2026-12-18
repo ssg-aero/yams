@@ -141,6 +141,11 @@ namespace yams
         /// (slip_factor). The slip models of a blade models plugin that follow the
         /// flow (yams::api::make_case sets it from them).
         std::function<T(T, T, T, T, T, T)> slip_flow;
+        /// For a designed row (a design mode), whose slip model cannot be asked
+        /// before its metal angle is found (switch_to_direct): the model, with
+        /// slip_flow's arguments. It takes no part in the design's flow; it tells
+        /// what the blades will be while the design is solved (designed_metal_angles).
+        std::function<T(T, T, T, T, T, T)> design_slip;
         bool has_slip() const { return bool(slip) || bool(slip_flow); }
         /// The row's loss coefficient against the relative span l, as a blade
         /// models plugin defines it (blademodels.h, yams_loss_model::loss): the

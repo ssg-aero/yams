@@ -383,6 +383,74 @@ namespace yams
         return row_weight(bld.slip_distribution, g, i, i1, i2, j, bld.slip_pitch);
     }
 
+    /// The metal angles a designed row (a design mode) would be given for the
+    /// flow of the grid on stream line j, at its stations i1 to i2: the relative
+    /// flow's angle less the deviation's and the slip's shares, as
+    /// switch_to_direct sets them once the design is solved. A slip model's
+    /// (BladeInfo::design_slip) is found with the angle by a few
+    /// substitutions (yams::api::design_to_direct finds it exactly, at the end);
+    /// a slip model without answer for this flow: no slip.
+    template <typename T>
+    std::vector<T> designed_metal_angles(const MeridionalGrid<T> &g, const BladeInfo<T> &bld, int j)
+    {
+        const int i1 = bld.i1, i2 = bld.i2, nj = int(g.nCols());
+        auto bet = [&](int i) { return T(std::atan2(g(i, j).Vu - bld.omg * g(i, j).y, g(i, j).Vm)); };
+        auto dev = [&](int i) { return bld.dev ? bld.dev(g(i, j).l / g(i, nj - 1).l) : T{}; };
+        const auto &te = g(i2, j);
+        const T bet1 = bet(i1), bet2 = bet(i2), l2 = te.l / g(i2, nj - 1).l;
+        // the trailing edge's metal angle for a sign s of the deviation
+        auto trailing_edge = [&](T s)
+        {
+            const T bet2s = bet2 - s * dev(i2);
+            T k2 = bet2s;
+            if ((bld.slip || bld.design_slip) && te.Vm > 0.)
+            {
+                auto with = [&](T sigma) { return T(std::atan(std::tan(bet2s) + (1. - sigma) * te.y * bld.omg / te.Vm)); };
+                try
+                {
+                    if (bld.slip)
+                        k2 = with(bld.slip(l2));
+                    else
+                    {
+                        // (the slip factor is found for the flow's angle, without the
+                        // deviation, as yams::api::design_to_direct finds it)
+                        const auto &b = g(i2 - 1, j);
+                        const T dm = te.m - b.m, u2 = std::abs(te.y * bld.omg), w = slip_weight(g, bld, i2 - 1, j);
+                        T sigma = 1, ks = bet2;
+                        for (int it = 0; it < 8; it++)
+                        {
+                            const T kb = bet(i2 - 1) - w * (bet2 - ks);
+                            sigma = bld.design_slip(l2, u2 > 0 ? te.Vm / u2 : T{}, ks, dm > 0 ? (ks - kb) / dm : T{},
+                                                    dm > 0 ? (te.y - b.y) / dm : T{}, te.y);
+                            ks = std::atan(std::tan(bet2) + (1. - sigma) * te.y * bld.omg / te.Vm);
+                        }
+                        k2 = with(sigma);
+                    }
+                }
+                catch (const std::exception &)
+                {
+                    k2 = bet2s;
+                }
+                if (!std::isfinite(k2))
+                    k2 = bet2s;
+            }
+            return std::pair{bet2s, k2};
+        };
+        T s = 1;
+        auto [bet2s, k2] = trailing_edge(s);
+        if (bld.dev && deviation_sign(bet1, k2) != s)
+            if (const auto [bet2s_, k2_] = trailing_edge(-s); deviation_sign(bet1, k2_) == -s)
+                s = -s, bet2s = bet2s_, k2 = k2_;
+        std::vector<T> k(i2 - i1 + 1);
+        const T length = te.m - g(i1, j).m;
+        for (int i = i1; i <= i2; i++)
+        {
+            const T w = length > 0 ? (g(i, j).m - g(i1, j).m) / length : T{};
+            k[i - i1] = bet(i) - w * s * dev(i) - slip_weight(g, bld, i, j) * (bet2s - k2);
+        }
+        return k;
+    }
+
     /// The arrays of a loss model's input (yams_loss_input), kept by the caller
     struct LossArrays
     {
@@ -401,8 +469,10 @@ namespace yams
         const int i1 = bld.i1, i2 = bld.i2, n = i2 - i1 + 1, nj = int(g.nCols());
         for (auto *v : {&a.m, &a.r, &a.vm, &a.wu, &a.k, &a.b, &a.rho, &a.ts, &a.ps})
             v->resize(n);
-        // a designed row has no metal angle yet: its blades follow the flow
+        // a designed row has no metal angle yet: those its design would give it
+        // for this flow (at the leading edge, the flow's)
         const bool designed = bld.mode != MeridionalBladeMode::DIRECT;
+        const auto designed_k = designed ? designed_metal_angles(g, bld, j) : std::vector<T>{};
         auto metal = [&](const auto &p) { return designed ? double(std::atan2(p.Vu - bld.omg * p.y, p.Vm)) : double(p.k); };
         for (int q = 0; q < n; q++)
         {
@@ -411,7 +481,7 @@ namespace yams
             a.r[q] = p.y;
             a.vm[q] = p.Vm;
             a.wu[q] = p.Vu - bld.omg * p.y;
-            a.k[q] = metal(p);
+            a.k[q] = designed ? double(designed_k[q]) : double(p.k);
             a.b[q] = g(i1 + q, nj - 1).l;
             a.rho[q] = p.rho;
             a.ts[q] = p.Ts;

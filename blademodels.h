@@ -128,7 +128,10 @@ typedef struct yams_deviation_model
 /// meridional direction, signed as yams' beta = atan2(Wu, Vm). The arrays have n
 /// points, from the leading edge (index 0) to the trailing edge (n - 1), on the
 /// row's computing stations; they belong to the caller and live for the call
-/// only.
+/// only. A row that yams is designing has no metal angle yet: `k` are those its
+/// design would give the blades for this flow (the relative flow's angle, less
+/// the shares of the row's slip and deviation; at the leading edge, the flow's:
+/// no incidence), the blades yams returns once the design is solved.
 typedef struct yams_loss_input
 {
     int n;             ///< points of the stream line in the row, 2 at least
@@ -160,7 +163,7 @@ typedef struct yams_loss_input
     double max_camber_position; ///< over the chord (0 when not known)
     double shape_factor;        ///< the profile family's (Ksh; 0 when not known)
     double tip_clearance;       ///< gap between the blades and the wall they do not hold to, m (0: none, shrouded)
-    double roughness;           ///< of the walls and blades, m (0: smooth)
+    double roughness;           ///< of the walls and blades, arithmetic average (Ra), m (0: smooth)
     /// The throat, when the row's is known (all three 0 when it is not): the
     /// smallest distance between two neighbouring blades on this stream line's
     /// surface, m; the meridional abscissa where it is (as `m`); and the area

@@ -122,7 +122,7 @@ namespace yams::api
         std::string model{};
         /// For the models that take them (yams_loss_input), 0 when not known:
         double tip_clearance{0.};          ///< gap between the blades and the wall they do not hold to, m (0: shrouded)
-        double roughness{0.};              ///< of the walls and blades, m
+        double roughness{0.};              ///< of the walls and blades, arithmetic average (Ra), m
         double leading_edge_thickness{0.}; ///< m
         double trailing_edge_thickness{0.};///< m
         double max_thickness{0.};          ///< m
@@ -279,6 +279,17 @@ namespace yams::api
                                         size_t n_lines, const std::string &row)
         {
             return model_warning("slip", model, inputs, n_lines, row);
+        }
+
+        /// The radius of a row's edge, for its radius ratio: the root mean square
+        /// of the radii at the walls of the grid's station i (the radius of the
+        /// edge's mean area). One definition for make_case, design_to_direct and
+        /// the result's warnings.
+        template <typename Grid>
+        double edge_radius(const Grid &g, size_t i)
+        {
+            const size_t nj = g.nCols();
+            return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y));
         }
 
         /// What a slip model is given that does not change along a run
@@ -1820,11 +1831,9 @@ namespace yams::api
                 {
                     // (throws without such a model: no plugin, or an unknown name)
                     const auto model = blade_models::slip(row.slip->model);
-                    // one radius ratio for the row, from the root mean squares of its
-                    // edges' radii at the walls (the radii of the edges' mean area)
-                    auto rms = [](const std::vector<detail::Vec2> &st)
-                    { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
-                    const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
+                    // one radius ratio for the row, from its edges' radii on the grid
+                    // (detail::edge_radius), as design_to_direct and solve take it
+                    const double r1 = detail::edge_radius(g, size_t(b.i1)), r2 = detail::edge_radius(g, size_t(b.i2));
                     const bool centrifugal = r1 > 0. && r1 < r2;
                     const bool of_impellers = model.flags & YAMS_SLIP_CENTRIFUGAL;
                     // with centrifugal_only, the model only on a clearly centrifugal row
@@ -1845,6 +1854,19 @@ namespace yams::api
                     // not clearly centrifugal with centrifugal_only: no slip (solve warns)
                     // (a designed row has no metal angle yet: design_to_direct sets its
                     // slip factor from the angle it finds)
+                    if (applies && row.design)
+                        b.design_slip = [model, base = detail::slip_input(row, r1, r2), name = row.name](double l, double phi2, double k2, double dk_dm,
+                                                                                                          double sin_gamma, double r)
+                        {
+                            auto in = base;
+                            in.l = l;
+                            in.phi2 = phi2;
+                            in.k2 = k2;
+                            in.dk_dm = dk_dm;
+                            in.sin_gamma = sin_gamma;
+                            in.r2 = r;
+                            return detail::slip_sigma(model, in, name);
+                        };
                     if (applies && !row.design)
                     {
                         const auto base = detail::slip_input(row, r1, r2);
@@ -1902,9 +1924,7 @@ namespace yams::api
                     const auto model = blade_models::loss(loss.model);
                     if (row.blade_count == 0)
                         throw std::invalid_argument("yams: blade row " + row.name + " has no blade: no loss model there, give the loss coefficient");
-                    auto rms = [](const std::vector<detail::Vec2> &st)
-                    { return std::sqrt(0.5 * (st.front()[1] * st.front()[1] + st.back()[1] * st.back()[1])); };
-                    const double r1 = rms(hard_pts[edge_hard[2 * r]]), r2 = rms(hard_pts[edge_hard[2 * r + 1]]);
+                    const double r1 = detail::edge_radius(g, size_t(b.i1)), r2 = detail::edge_radius(g, size_t(b.i2));
                     if ((model.flags & YAMS_LOSS_ROTOR) && row.rpm == 0.)
                         throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: the loss model '" + model.name + "' is one of rotors");
                     if ((model.flags & YAMS_LOSS_CENTRIFUGAL) && !(r1 > 0. && r1 < r2))
@@ -2110,7 +2130,7 @@ namespace yams::api
         const auto sc = make_case(p, &rows);
         const auto &g = *sc.gi->g;
         const size_t nj = g.nCols();
-        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        auto rms = [&g](size_t i) { return detail::edge_radius(g, i); };
         return rms(rows[row].i_le) / rms(rows[row].i_te);
     }
 
@@ -2152,7 +2172,7 @@ namespace yams::api
         std::vector<std::string> warnings;
         const auto &g = *sc.gi->g;
         const size_t nj = g.nCols();
-        auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+        auto rms = [&g](size_t i) { return detail::edge_radius(g, i); };
         for (size_t r = 0; r < pb.rows.size() && r < sc.bld_info_lst.size(); r++)
         {
             const auto &row = pb.rows[r];
@@ -2581,7 +2601,7 @@ namespace yams::api
                            "(Options::meridional_gradient On takes them, but can diverge in a blade row with close stations: "
                            "doc/design/meridional-gradient.md, 6)"));
             const size_t nj = g.nCols();
-            auto rms = [&g, nj](size_t i) { return std::sqrt(0.5 * (g(i, 0).y * g(i, 0).y + g(i, nj - 1).y * g(i, nj - 1).y)); };
+            auto rms = [&g](size_t i) { return detail::edge_radius(g, i); };
             for (size_t r = 0; r < pb.rows.size() && r < res.rows.size(); r++)
                 if (pb.rows[r].slip && !pb.rows[r].slip->factor)
                 {
