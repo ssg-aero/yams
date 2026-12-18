@@ -16,8 +16,8 @@ variant will be measured against, and it says which loops are worth one.
   The fan with its OGV is not measured: its grid is a data file of the tests.
 - Phases: three iterations of each run are played again by the bench from a
   copy of the case, each phase timed. The replay ends on the run's grid
-  exactly (no value of the points differs: positions, metrics, flow, on every
-  case), and its phases sum to 95 to 101 % of the measured iteration: the
+  exactly (no value differs on any case: every value of the points, the
+  metrics, the stations' parameters, the losses held), and its phases sum to 95 to 101 % of the measured iteration: the
   rest is what the loop does between them (the copy of the positions, the
   residuals, the check of the stations' crossing) and the solver's set-up.
 - Profile: callgrind on Rotor 37, 61 x 21, 40 iterations. It counts
@@ -105,8 +105,13 @@ Shares of the instructions of the bench on Rotor 37, 61 x 21:
   functions of eps, phi and gamma computed once per iteration, and the gas
   properties computed once per evaluation instead of twice if the first
   computation can be cut down to what the span's gradients need.
-- An upper bound, by Amdahl's law: with 40 to 45 % of the iteration
-  vectorized four wide at an ideal speedup of 4, the iteration is 1.4 to
-  1.5 times faster. The functions of xsimd are not four times faster than
-  libm's, and the stations' points must be copied to arrays and back: 1.2
-  to 1.3 is the expectation, to be measured.
+- An upper bound of the SIMD gain, by Amdahl's law on the one share that is
+  timed: the gas properties, 23 to 31 % of the iteration, four wide at an
+  ideal speedup of 4, make the iteration 1.2 to 1.3 times faster. The
+  functions of xsimd are not four times faster than libm's, and the
+  stations' points must be copied to arrays and back: 1.1 to 1.2 is the
+  expectation from the gas properties, to be measured.
+- The functions of the angles add to it what is left of them once those of
+  eps, phi and gamma are computed once per iteration in scalar code. Their
+  16 % is a share of the instructions of the whole bench, not of the time of
+  an iteration: it is not in the bound above, and has to be timed first.

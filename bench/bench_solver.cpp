@@ -12,10 +12,10 @@
 //   half and three quarters of it) are played again from a copy of the case
 //   taken when the iteration before ended, each phase timed, the best of
 //   --reps. The replay follows the loop of curvature_solver, which is not
-//   instrumented; it is checked against the run: the grid it ends on must be
+//   instrumented; it is checked against the run: the case it ends on must be
 //   the run's ("replay differences": how many values of the grid's points,
-//   positions, metrics, flow, are not the run's, 0 when the replay is the
-//   run's iteration). What the loop does between its phases (the copy of the
+//   of the metrics and of the case's state are not the run's; 0 when the
+//   replay is the run's iteration, otherwise the bench ends with code 1). What the loop does between its phases (the copy of the
 //   positions before the relocation, the residuals, the check of the
 //   stations' crossing) is in no phase: the phases sum to a little less than
 //   the iteration;
@@ -72,18 +72,36 @@ namespace
         return c;
     }
 
-    /// How many values of the points of `a` are not those of `b`: positions,
-    /// metrics, blade angles and flow
-    size_t differences(const yams::MeridionalGrid<double> &a, const yams::MeridionalGrid<double> &b)
+    /// How many values of the case `a` are not those of `b`, among what an
+    /// iteration writes: every value of the grid's points, the metrics, the
+    /// stations' parameters, the losses held, the points at the Vm floor
+    size_t differences(const Case &a, const Case &b)
     {
         using P = yams::MeridionalGridPoint<double>;
-        constexpr std::array fields{&P::x, &P::y, &P::l, &P::m, &P::k, &P::th_, &P::phi, &P::gam, &P::eps, &P::bet, &P::cur,
-                                    &P::cgp, &P::sgp, &P::Vm, &P::Vu, &P::rho, &P::Pt, &P::Tt, &P::Ps, &P::Ts, &P::q, &P::s};
+        constexpr std::array fields{&P::x, &P::y, &P::l, &P::m, &P::k, &P::th_, &P::phi, &P::gam, &P::eps, &P::bet,
+                                    &P::cur, &P::cgp, &P::sgp, &P::Vm, &P::dlnVm_dm, &P::ds_dm, &P::drtb_dm, &P::drVu_dm,
+                                    &P::domgr2_dm, &P::dH_dl, &P::dI_dl, &P::dS_dl, &P::drVu_dl, &P::drTb_dl, &P::Vu,
+                                    &P::rho, &P::Pt, &P::Tt, &P::Ps, &P::Ts, &P::Cp, &P::ga, &P::q, &P::omg, &P::omg_,
+                                    &P::H, &P::I, &P::s};
+        // every member is listed: the doubles above and iB
+        static_assert(sizeof(P) == (fields.size() + 1) * sizeof(double));
+        using M = yams::Grid2dMetricsPoint<double>;
+        constexpr std::array metrics{&M::x1_ksi, &M::x1_eth, &M::x2_ksi, &M::x2_eth, &M::J};
+        const auto &ga = *a.gi->g, &gb = *b.gi->g;
+        const auto &ma = *a.gi->g_metrics, &mb = *b.gi->g_metrics;
         size_t n = 0;
-        for (size_t i = 0; i < a.nRows(); i++)
-            for (size_t j = 0; j < a.nCols(); j++)
+        for (size_t i = 0; i < ga.nRows(); i++)
+            for (size_t j = 0; j < ga.nCols(); j++)
+            {
                 for (auto f : fields)
-                    n += a(i, j).*f != b(i, j).*f;
+                    n += ga(i, j).*f != gb(i, j).*f;
+                n += ga(i, j).iB != gb(i, j).iB;
+                for (auto f : metrics)
+                    n += ma(i, j).*f != mb(i, j).*f;
+            }
+        n += a.station_params != b.station_params;
+        n += a.loss_held != b.loss_held;
+        n += a.gi->vm_floor != b.gi->vm_floor;
         return n;
     }
 
@@ -169,20 +187,29 @@ namespace
     {
         Measure m;
         m.name = name;
-        // the run
-        m.t_run = std::numeric_limits<double>::infinity();
+        // the run: the repetition whose iteration is the fastest, with its own
+        // count of iterations (on several threads the runs may not end on the
+        // same one); the making of the case, the fastest too
+        m.t_make = std::numeric_limits<double>::infinity();
+        double best = std::numeric_limits<double>::infinity();
         for (size_t r = 0; r < reps; r++)
         {
             auto t0 = Clock::now();
             auto sc = yams::api::make_case(pb);
-            m.t_make = seconds_since(t0);
+            m.t_make = std::min(m.t_make, seconds_since(t0));
             sc.max_geom = iters;
             t0 = Clock::now();
             yams::curvature_solver(sc);
-            m.t_run = std::min(m.t_run, seconds_since(t0));
-            m.ni = sc.gi->g->nRows(), m.nj = sc.gi->g->nCols();
-            m.iterations = sc.log.delta_pos_moy.size();
-            m.converged = sc.converged, m.diverged = sc.diverged;
+            const double t_run = seconds_since(t0);
+            const size_t iterations = sc.log.delta_pos_moy.size();
+            if (const double t_it = t_run / std::max<size_t>(iterations, 1); t_it < best)
+            {
+                best = t_it;
+                m.t_run = t_run;
+                m.ni = sc.gi->g->nRows(), m.nj = sc.gi->g->nCols();
+                m.iterations = iterations;
+                m.converged = sc.converged, m.diverged = sc.diverged;
+            }
         }
         if (m.iterations < 8 || m.diverged)
             return m;
@@ -219,7 +246,7 @@ namespace
                 iteration(sc, residuals.at(k), t);
                 for (size_t p = 0; p < t.size(); p++)
                     best[p] = std::min(best[p], t[p]);
-                m.replay_differences = std::max(m.replay_differences, differences(*sc.gi->g, *snapshots.at(k + 1).gi->g));
+                m.replay_differences = std::max(m.replay_differences, differences(sc, snapshots.at(k + 1)));
             }
             for (size_t p = 0; p < best.size(); p++)
                 m.phases[p] += best[p] / at.size();
@@ -337,6 +364,7 @@ int run(int argc, char **argv)
             csv << ",t_" << p << "_s";
         csv << ",replay_differences,t_eq_massflow_sweep_s,t_gas_sweep_s,t_massflow_sweep_s\n";
     }
+    bool failed = false; // a case that threw, or whose replay is not the run
     std::printf("threads %d, at most %zu iterations, best of %zu\n", threads, iters, reps);
     for (const auto &[name, make] : cases)
     {
@@ -355,6 +383,8 @@ int run(int argc, char **argv)
             catch (const std::exception &e)
             {
                 std::printf("\n%s %zux%zu: %s\n", name.c_str(), n_stations, n_streams, e.what());
+                std::fprintf(stderr, "bench_solver: %s %zux%zu is not measured: %s\n", name.c_str(), n_stations, n_streams, e.what());
+                failed = true;
                 continue;
             }
             const double t_it = m.t_run / std::max<size_t>(m.iterations, 1);
@@ -376,7 +406,13 @@ int run(int argc, char **argv)
                             100. * m.t_gas / m.t_eq_massflow, 100. * m.t_gas / m.t_eq_massflow * m.phases[2] / t_it);
                 std::printf("    mass flow integral %10.1f us  %5.1f %% of it\n", 1e6 * m.t_massflow, 100. * m.t_massflow / m.t_eq_massflow);
             }
-            else
+            if (m.replay_differences > 0)
+            {
+                std::fprintf(stderr, "bench_solver: %s %zux%zu: the replay is not the solver's iteration (%zu values differ), "
+                                     "its phases are not the solver's\n", name.c_str(), m.ni, m.nj, m.replay_differences);
+                failed = true;
+            }
+            if (!m.replayed)
                 std::printf("  phases not measured: %s\n", m.diverged ? "the run diverged" : "under 8 iterations");
             if (csv.is_open())
             {
@@ -395,6 +431,6 @@ int run(int argc, char **argv)
             std::fflush(stdout);
         }
     }
-    return 0;
+    return failed ? 1 : 0;
 }
 }
