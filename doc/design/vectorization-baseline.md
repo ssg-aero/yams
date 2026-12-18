@@ -115,3 +115,96 @@ Shares of the instructions of the bench on Rotor 37, 61 x 21:
   eps, phi and gamma are computed once per iteration in scalar code. Their
   16 % is a share of the instructions of the whole bench, not of the time of
   an iteration: it is not in the bound above, and has to be timed first.
+
+## 5. The scalar variant: `SolverKernels::Cached`
+
+The scalar gains of section 4, measured apart before any SIMD. A solver
+option, `GridInfo::kernels` (`Options::kernels` in the API), `Reference` by
+default: the solver as it was. `Cached` computes once per evaluation of a
+station's mass flow what `Reference` computes again at each use:
+
+- the tangents, sines and cosines of beta, eps, phi and gamma of the
+  station's points, which the integration across the span does not change:
+  the right-hand side of the equilibrium reads them twice per point and RK2
+  step, the span's gradients twice more;
+- the flow angle of the stations outside the blade rows (`atan2`, sine,
+  cosine, in the recurrence): only where its term is not null, that is where
+  the entropy has a gradient along the stream line (`ds_dm`, computed with
+  the meridional gradient's terms only);
+- the total conditions, once instead of twice, when the station's swirl has
+  not been set again since they were computed (outside the rows, at a
+  leading edge, in a row designed by its work coefficient).
+
+Nothing outlives an evaluation: no state can be out of date. The operations
+are the same on the same values, and the results are `Reference`'s to the
+last bit: the same iterations and no value of the grid that differs, on the
+12 runs below and on the 9 cases of `tests/tests_kernels.cpp`, taken to
+their end (seven converge, one ends with a flow reversal, one diverges): a
+row in direct mode and designed by its work coefficient or its outlet angle,
+a slip, a loss coefficient, the meridional gradient's terms, an
+incompressible flow. Not covered: a row designed by its absolute outlet
+angle, which `Cached` leaves as it is, the models of a plugin, several rows.
+
+`bench_solver --kernels=reference,cached --reps=7`, one thread, the two
+kernels run in turn at each repetition (the machine's load went from 64 to
+48 during the runs: the times are higher than those of section 2, their
+ratios hold from one run of the bench to another within 0.03):
+
+| Case | Grid | Reference | Cached | Times faster |
+|---|---|---|---|---|
+| Rotor 37 | 31 x 11 | 0.63 ms | 0.53 ms | 1.19 |
+| Rotor 37 | 61 x 21 | 2.70 ms | 2.26 ms | 1.20 |
+| Rotor 37 | 121 x 41 | 11.2 ms | 9.21 ms | 1.22 |
+| Rotor 37 | 241 x 81 | 40.1 ms | 34.3 ms | 1.17 |
+| Centrifugal | 30 x 11 | 0.53 ms | 0.49 ms | 1.08 |
+| Centrifugal | 62 x 21 | 2.05 ms | 1.92 ms | 1.07 |
+| Centrifugal | 121 x 41 | 9.63 ms | 8.58 ms | 1.12 |
+| Centrifugal | 241 x 81 | 38.1 ms | 34.7 ms | 1.10 |
+| Propeller | 31 x 11 | 0.59 ms | 0.48 ms | 1.22 |
+| Propeller | 61 x 21 | 2.10 ms | 1.73 ms | 1.21 |
+| Propeller | 121 x 41 | 8.12 ms | 6.71 ms | 1.21 |
+| Propeller | 241 x 81 | 32.2 ms | 26.9 ms | 1.20 |
+
+- The iteration is 1.2 times faster on the axial cases, 1.1 on the
+  centrifugal one, whose run has the meridional gradient's terms: the flow
+  angle is still computed in the recurrence there, and its gradients are a
+  phase the kernels do not touch.
+- What is left for a SIMD variant, which is to be measured against `Cached`
+  and not against `Reference`: the gas properties (their `pow` and `log` are
+  computed as before, less one `pow` in four outside the rows; the bench's
+  "gas properties (twice)" times two whole calls and overstates them with
+  `Cached`), and the angles' functions that `Cached` still
+  computes once per point and evaluation.
+- Not done here, because the results would no longer be the same to the
+  last bit: the sine, cosine and tangent of an angle that is itself an
+  `atan2` taken from the two velocities, without the angle; the logarithms
+  of the entropy from those of the total conditions.
+
+## 6. On 16 threads
+
+`bench_solver --threads=16 --kernels=reference,cached --reps=7`, the
+machine's load at 34 to 38 of 64 cores:
+
+| Case | Grid | Reference | Stations | Relocation | Metrics | Cached | Times faster |
+|---|---|---|---|---|---|---|---|
+| Rotor 37 | 31 x 11 | 0.46 ms | 66 % | 13 % | 12 % | 0.38 ms | 1.24 |
+| Rotor 37 | 61 x 21 | 1.90 ms | 79 % | 6 % | 11 % | 1.49 ms | 1.28 |
+| Rotor 37 | 121 x 41 | 7.46 ms | 78 % | 7 % | 12 % | 5.94 ms | 1.25 |
+| Rotor 37 | 241 x 81 | 26.3 ms | 71 % | 7 % | 13 % | 20.6 ms | 1.27 |
+| Centrifugal | 30 x 11 | 0.47 ms | 64 % | 12 % | 12 % | 0.42 ms | 1.11 |
+| Centrifugal | 62 x 21 | 1.67 ms | 72 % | 6 % | 13 % | 1.49 ms | 1.12 |
+| Centrifugal | 121 x 41 | 7.37 ms | 79 % | 7 % | 12 % | 6.58 ms | 1.12 |
+| Centrifugal | 241 x 81 | 28.8 ms | 77 % | 7 % | 11 % | 25.7 ms | 1.12 |
+| Propeller | 31 x 11 | 0.51 ms | 69 % | 11 % | 11 % | 0.41 ms | 1.26 |
+| Propeller | 61 x 21 | 1.72 ms | 77 % | 6 % | 12 % | 1.35 ms | 1.27 |
+| Propeller | 121 x 41 | 6.84 ms | 72 % | 7 % | 12 % | 5.31 ms | 1.29 |
+| Propeller | 241 x 81 | 23.8 ms | 72 % | 10 % | 12 % | 18.7 ms | 1.28 |
+
+- Sixteen threads make the iteration 1.1 to 1.3 times faster than one (the
+  times of section 2, taken under another load): only the relocation runs in
+  parallel, and it falls from about 30 % of the iteration to 6 to 13 %.
+- The stations' march, which goes from one station to the next, is then 64
+  to 79 % of the iteration, and the metrics, not parallel either, 11 to
+  13 %: what the kernels gain weighs more, 1.24 to 1.29 on the axial cases.
+- The results of `Cached` are `Reference`'s to the last bit on several
+  threads too.

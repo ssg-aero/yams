@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // const bool use_meridional_grad = false;
@@ -210,14 +211,22 @@ namespace yams
         return compute_massflow(gi, i, [&g = *gi.g, i](size_t j) -> const auto & { return g(i, j); });
     }
 
+    /// The gas' state at station i from its velocities: the total conditions
+    /// from the station upstream and the work done (`totals`; false keeps
+    /// those the points have, for a caller that knows they would come out the
+    /// same: neither the station's swirl, nor its points' gamma, nor what is
+    /// upstream have changed since they were computed), then the static ones.
+    /// @return whether a point's gamma changed (it weighs in the total
+    /// pressure: totals computed before the call are then out of date)
     template <typename T>
-    auto compute_gas_properties(SolverCase<T> &solver_case, int i)
+    bool compute_gas_properties(SolverCase<T> &solver_case, int i, bool totals = true)
     {
         auto &gi = *solver_case.gi;
         auto &g = *gi.g;
         auto nj = g.nCols();
+        bool ga_changed = false;
 
-        if (i != 0) // except inlet
+        if (i != 0 && totals) // except inlet
         {
             // Compute totals values
             for (auto j = 0; j < nj; j++)
@@ -281,20 +290,27 @@ namespace yams
             gp.Ps = gp.Pt * std::pow(gp.Ts / gp.Tt, gp.ga / (gp.ga - 1));
             // gp.rho = gp.rho + 0.01*(gp.Ps / gi.R / gp.Ts-gp.rho);
             // TODO update cp
-            gp.ga = 1. / (1. - gi.R / gp.Cp);
+            const T ga = 1. / (1. - gi.R / gp.Cp);
+            ga_changed = ga_changed || ga != gp.ga;
+            gp.ga = ga;
             // Compute entropy rise
             // TODO compute elementary entropy rises from different losses and then compute Ps then Pt
             gp.s = gp.Cp * std::log(gp.Ts / gi.Tref) - gi.R * std::log(gp.Ps/gi.Pref);
         }
+        return ga_changed;
     }
 
+    /// The gradients across station i that the radial equilibrium takes.
+    /// `tan_beta`: tan(beta) of the station's points when the caller has them
+    /// (the same values, computed once), else they are computed here.
     template<typename T>
-    void eval_span_grad(SolverCase<T> &solver_case, int i)
+    void eval_span_grad(SolverCase<T> &solver_case, int i, const T *tan_beta = nullptr)
     {
         auto &gi=*(solver_case.gi);
         auto &g_metrics = *gi.g_metrics;
         auto &g = *gi.g;
         auto nj = gi.nj;
+        auto tan_bet = [&g, i, tan_beta](size_t j) { return tan_beta ? tan_beta[j] : tan(g(i, j).bet); };
         int j_0 = std::round((nj - 1 ) * gi.j_0);
 
         // for (size_t j{}; j < nj; j++)
@@ -311,7 +327,7 @@ namespace yams
             g(i, j).dI_dl= ( g(i, j).I - g(i, j-1).I ) / ( g(i, j).l - g(i, j-1).l );
             g(i, j).dS_dl= ( g(i, j).s - g(i, j-1).s ) / ( g(i, j).l - g(i, j-1).l );
             g(i, j).drVu_dl= ( g(i, j).y * g(i, j).Vu - g(i, j-1).y * g(i, j-1).Vu ) / ( g(i, j).l - g(i, j-1).l );
-            g(i, j).drTb_dl= ( g(i, j).y * tan(g(i, j).bet) - g(i, j-1).y * tan(g(i, j-1).bet) ) / ( g(i, j).l - g(i, j-1).l );
+            g(i, j).drTb_dl= ( g(i, j).y * tan_bet(j) - g(i, j-1).y * tan_bet(j-1) ) / ( g(i, j).l - g(i, j-1).l );
         }
         // for (int j{j_0-1}; j >= 0; j--)
         // {
@@ -320,7 +336,7 @@ namespace yams
             g(i, j).dI_dl= ( g(i, j+1).I - g(i, j).I ) / ( g(i, j+1).l - g(i, j).l );
             g(i, j).dS_dl= ( g(i, j+1).s - g(i, j).s ) / ( g(i, j+1).l - g(i, j).l );
             g(i, j).drVu_dl= ( g(i, j+1).y * g(i, j+1).Vu - g(i, j).y * g(i, j).Vu ) / ( g(i, j+1).l - g(i, j).l );
-            g(i, j).drTb_dl= ( g(i, j+1).y * tan(g(i, j+1).bet) - g(i, j).y * tan(g(i, j).bet) ) / ( g(i, j+1).l - g(i, j).l );
+            g(i, j).drTb_dl= ( g(i, j+1).y * tan_bet(j+1) - g(i, j).y * tan_bet(j) ) / ( g(i, j+1).l - g(i, j).l );
         // }
         // if(j_0==0)
         // {
@@ -329,6 +345,136 @@ namespace yams
         // else if
         // g(i, j0).drVu_dl = 0.5 * (  g(i, fmin(j0+1,nj-1)).drVu_dl + g(i, fmax(j0-1,0)).drVu_dl );
         // g(i, j0).drTb_dl = 0.5 * (  g(i, fmin(j0+1,nj-1)).drTb_dl + g(i, fmax(j0-1,0)).drTb_dl );
+    }
+
+    namespace detail
+    {
+        /// What SolverKernels::Cached keeps of a station for one evaluation of
+        /// its mass flow (eq_massflow): nothing outlives the evaluation.
+        template <typename T>
+        struct StationScratch
+        {
+            /// tan(eps), cos(eps), sin(phi), cos(gamma), tan(beta), cos(beta),
+            /// sin(beta) of the station's points (the last six: with eq_bet only)
+            std::vector<T> te, ce, sp, cg, tb, cb, sb;
+            /// The points' total conditions are those compute_gas_properties
+            /// would give now
+            bool totals_fresh = false;
+        };
+        template <typename T>
+        StationScratch<T> &station_scratch()
+        {
+            thread_local StationScratch<T> scratch;
+            return scratch;
+        }
+
+        /// eq_vu from a station's StationScratch: the same value, the flow
+        /// angle's sine and cosine being computed only where their term (K4,
+        /// the entropy's gradient along the stream line) is not null.
+        template <typename T>
+        struct EqVuCached
+        {
+            const StationScratch<T> *c;
+            T operator()(const auto &g, const auto &, size_t i, size_t j, auto, auto) const
+            {
+                const auto &gp = g(i, j);
+                const auto Vm = gp.Vm;
+                const auto te = c->te[j];
+                const auto sgp = gp.sgp;
+                auto J_ = gp.y > 0. ? te / gp.y * gp.drVu_dm : 0.;
+                auto K1 = (gp.dH_dl - gp.Ts * gp.dS_dl);
+                auto K2 = gp.y > 0. ? -gp.Vu / gp.y * gp.drVu_dl : 0.;
+                auto K3 = sgp * gp.Vm * gp.Vm * gp.dlnVm_dm;
+                T K4 = 0.;
+                if (gp.ds_dm != 0.)
+                {
+                    auto beta = abs(gp.Vm) > 1e-1 ? atan2(gp.Vu, gp.Vm) : std::numbers::pi / 2.;
+                    auto cb = cos(beta);
+                    auto sb = sin(beta);
+                    K4 = (cb * sgp + te * sb) * gp.Ts * cb * gp.ds_dm;
+                }
+                return G(gp) * Vm * Vm + J_ * Vm + (K1 + K2 + K3 + K4);
+            }
+        };
+
+        /// eq_bet from a station's StationScratch: the same value
+        template <typename T>
+        struct EqBetCached
+        {
+            const StationScratch<T> *c;
+            T operator()(const auto &g, const auto &, size_t i, size_t j, auto, auto) const
+            {
+                const auto &gp = g(i, j);
+                const auto Vm = gp.Vm;
+                const auto te = c->te[j], ce = c->ce[j], sp = c->sp[j], cg = c->cg[j];
+                const auto tb = c->tb[j], cb = c->cb[j], sb = c->sb[j];
+                // D
+                auto D1 = gp.cgp * gp.cur;
+                auto D2 = gp.y > 0. ? -tb / gp.y * gp.drTb_dl : 0.;
+                auto D3 = gp.y > 0. ? te / gp.y * gp.drtb_dm : 0.;
+                auto D_ = cb * cb * (D1 + D2 + D3);
+                // E
+                auto E_ = 2. * gp.omg * cb * cb * (te * sp - cg * tb);
+                // F
+                auto F1 = cb * cb * (gp.dI_dl - gp.Ts * gp.dS_dl) / ce;
+                auto F2 = cb * gp.sgp + te * sb;
+                auto F3 = cb * gp.Ts * gp.ds_dm;
+                auto F4 = (gp.sgp + te * sb * cb) * Vm * Vm * gp.dlnVm_dm;
+                auto F5 = gp.y > 0. ? cb * cb * gp.sgp * tb * Vm / gp.y * (Vm * gp.drtb_dm + gp.domgr2_dm) : 0.;
+                return D_ * Vm * Vm + E_ * Vm + (F1 + F2 * F3 + F4 + F5);
+            }
+        };
+    }
+
+    /// What an evaluation of station i's mass flow does once the station's
+    /// swirl and beta are set: the gas' state, the gradients across the span,
+    /// and Vm integrated from vmi with the radial equilibrium `eq` (eq_vu or
+    /// eq_bet). With SolverKernels::Cached the same values come from the
+    /// station's angles computed once (GridInfo::kernels).
+    /// @return tan(beta) of the station's points when they were computed
+    /// (Cached), else null
+    template <typename T, typename Eq>
+    const T *span_integrate(SolverCase<T> &solver_case, T vmi, int i, Eq eq, bool integrate)
+    {
+        auto &gi = *solver_case.gi;
+        if (gi.kernels == SolverKernels::Reference)
+        {
+            compute_gas_properties(solver_case, i); // needed for span grad
+            eval_span_grad(solver_case, i);
+            integrate_RK2_vm_sheet(vmi, i, gi, eq, integrate);
+            return nullptr;
+        }
+        constexpr bool with_beta = std::is_same_v<Eq, std::remove_cv_t<decltype(eq_bet)>>;
+        static_assert(with_beta || std::is_same_v<Eq, std::remove_cv_t<decltype(eq_vu)>>, "span_integrate: eq_vu or eq_bet");
+        const auto &g = *gi.g;
+        const size_t nj = g.nCols();
+        auto &c = detail::station_scratch<T>();
+        c.te.resize(nj), c.tb.resize(nj);
+        if (with_beta)
+            c.ce.resize(nj), c.sp.resize(nj), c.cg.resize(nj), c.cb.resize(nj), c.sb.resize(nj);
+        for (size_t j = 0; j < nj; j++)
+        {
+            const auto &gp = g(i, j);
+            c.te[j] = tan(gp.eps);
+            c.tb[j] = tan(gp.bet);
+            if (with_beta)
+            {
+                c.ce[j] = cos(gp.eps);
+                c.sp[j] = sin(gp.phi);
+                c.cg[j] = cos(gp.gam);
+                c.cb[j] = cos(gp.bet);
+                c.sb[j] = sin(gp.bet);
+            }
+        }
+        // the totals just computed stay good while the swirl is not set again,
+        // unless gamma has changed under them
+        c.totals_fresh = !compute_gas_properties(solver_case, i);
+        eval_span_grad(solver_case, i, c.tb.data());
+        if constexpr (with_beta)
+            integrate_RK2_vm_sheet(vmi, i, gi, detail::EqBetCached<T>{&c}, integrate);
+        else
+            integrate_RK2_vm_sheet(vmi, i, gi, detail::EqVuCached<T>{&c}, integrate);
+        return c.tb.data();
     }
 
     template <typename T>
@@ -346,9 +492,7 @@ namespace yams
             g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
         }
 
-        compute_gas_properties(solver_case,i); // needed for span grad
-        eval_span_grad(solver_case,i);
-        integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
+        span_integrate(solver_case, vmi, i, eq_vu, integrate);
     }
 
     /// A plugin's weight (RowWeight) at station i of stream line j, in the row of
@@ -634,9 +778,7 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
                 g(i, j).bet = cap_angle( atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm)); // <- lag from previous
             }
-            compute_gas_properties(solver_case,i); // needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
+            span_integrate(solver_case, vmi, i, eq_vu, integrate);
         }
         else{
             for (auto j = 0; j < nj; j++)
@@ -685,13 +827,12 @@ namespace yams
                     g(i, j).bet += incidence_weight(g, *bld, i, j) * (g(i1, j).bet - g(i1, j).k);
                 g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
             }
-            compute_gas_properties(solver_case,i); // needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_bet, integrate);
+            const T *tan_beta = span_integrate(solver_case, vmi, i, eq_bet, integrate);
             for (auto j = 0; j < nj; j++)
             {
-                g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg;
+                g(i, j).Vu = g(i, j).Vm * (tan_beta ? tan_beta[j] : tan(g(i, j).bet)) + g(i, j).y * g(i, j).omg;
             }
+            detail::station_scratch<T>().totals_fresh = false; // the swirl has changed
         }
     }
 
@@ -708,9 +849,7 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm); // <- lag from previous
             }
-            compute_gas_properties(solver_case,i); // needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
+            span_integrate(solver_case, vmi, i, eq_vu, integrate);
         }
         else
         {
@@ -721,13 +860,12 @@ namespace yams
                 auto bet_in  = g(i1, j).bet;
                 g(i, j).bet = bet_in *(1.-m_rel_loc) + bet_out(l_rel) * m_rel_loc;
             }
-            compute_gas_properties(solver_case,i); // needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_bet, integrate);
+            const T *tan_beta = span_integrate(solver_case, vmi, i, eq_bet, integrate);
             for (auto j = 0; j < nj; j++)
             {
-                g(i, j).Vu = g(i, j).Vm * tan(g(i, j).bet) + g(i, j).y * g(i, j).omg; // <- lag from previous
+                g(i, j).Vu = g(i, j).Vm * (tan_beta ? tan_beta[j] : tan(g(i, j).bet)) + g(i, j).y * g(i, j).omg; // <- lag from previous
             }
+            detail::station_scratch<T>().totals_fresh = false; // the swirl has changed
         }
     }
 
@@ -776,9 +914,7 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm); // <- lag from previous
             }
-            compute_gas_properties(solver_case,i); // needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
+            span_integrate(solver_case, vmi, i, eq_vu, integrate);
         }
         else
         {
@@ -797,9 +933,7 @@ namespace yams
                 g(i, j).Vu = g(i, j).y > 0. ? rVu / g(i, j).y : 0.;
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
             }
-            compute_gas_properties(solver_case,i);// needed for span grad
-            eval_span_grad(solver_case,i);
-            integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
+            span_integrate(solver_case, vmi, i, eq_vu, integrate);
             for (auto j = 0; j < nj; j++)
             {
                 g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
@@ -822,7 +956,10 @@ namespace yams
         auto &gi= *solver_case.gi;
         auto &g = *gi.g;
         auto nj = g.nCols();
-        
+        // (set by span_integrate with SolverKernels::Cached, for this evaluation only)
+        bool &totals_fresh = detail::station_scratch<T>().totals_fresh;
+        totals_fresh = false;
+
         if (g(i, 0).iB == -1)
         {
             eq_massflow_no_blade(vmi, solver_case, i, integrate);
@@ -849,7 +986,10 @@ namespace yams
                 eq_massflow_blade_design_psi(vmi, solver_case, i, i1, i2, solver_case.bld_info_lst[g(i, 0).iB].psi, integrate);
             }
         }
-        compute_gas_properties(solver_case,i);
+        // the static conditions of the Vm just integrated; the total ones too,
+        // unless they are known to be as the evaluation computed them
+        compute_gas_properties(solver_case, i, !totals_fresh);
+        totals_fresh = false;
         return compute_massflow(gi, i);
     }
 

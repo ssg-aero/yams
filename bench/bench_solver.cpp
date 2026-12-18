@@ -2,12 +2,20 @@
 // several grid sizes: the reference any faster variant of the solver is
 // measured against. Not a test: built with -DBUILD_BENCH=ON, run by hand.
 //
-//   bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...] [--csv=file]
+//   bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...]
+//                [--kernels=reference,cached] [--csv=file]
+//
+// --kernels: the solver's kernels to measure (yams::SolverKernels), the
+// reference alone by default. The others are compared with the first: how
+// many times faster their iteration is, and how many values of the case
+// their run ends on are not the first's (0: the same results to the last bit;
+// otherwise the bench ends with code 1).
 //
 // For each case and size (stations x stream lines):
 // - the run: curvature_solver on a new case, stopped after --iters iterations
 //   (or converged before), the best of --reps; the time of an iteration is
-//   its time over its iterations;
+//   its time over its iterations. The kernels are run in turn at each
+//   repetition;
 // - the phases of an iteration: three iterations of the run (at a quarter, a
 //   half and three quarters of it) are played again from a copy of the case
 //   taken when the iteration before ended, each phase timed, the best of
@@ -41,8 +49,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
@@ -87,6 +97,8 @@ namespace
         static_assert(sizeof(P) == (fields.size() + 1) * sizeof(double));
         using M = yams::Grid2dMetricsPoint<double>;
         constexpr std::array metrics{&M::x1_ksi, &M::x1_eth, &M::x2_ksi, &M::x2_eth, &M::J};
+        // (to the last bit: a value that is not a number in both is the same)
+        auto bits = [](double v) { return std::bit_cast<std::uint64_t>(v); };
         const auto &ga = *a.gi->g, &gb = *b.gi->g;
         const auto &ma = *a.gi->g_metrics, &mb = *b.gi->g_metrics;
         size_t n = 0;
@@ -94,10 +106,10 @@ namespace
             for (size_t j = 0; j < ga.nCols(); j++)
             {
                 for (auto f : fields)
-                    n += ga(i, j).*f != gb(i, j).*f;
+                    n += bits(ga(i, j).*f) != bits(gb(i, j).*f);
                 n += ga(i, j).iB != gb(i, j).iB;
                 for (auto f : metrics)
-                    n += ma(i, j).*f != mb(i, j).*f;
+                    n += bits(ma(i, j).*f) != bits(mb(i, j).*f);
             }
         n += a.station_params != b.station_params;
         n += a.loss_held != b.loss_held;
@@ -171,6 +183,7 @@ namespace
     struct Measure
     {
         std::string name;
+        std::shared_ptr<Case> last; ///< the case the measured run ends on
         size_t ni{}, nj{};
         size_t iterations{};
         bool converged{}, diverged{};
@@ -183,34 +196,33 @@ namespace
         double t_massflow{};      ///< compute_massflow there, s
     };
 
-    Measure measure(const std::string &name, const yams::api::Problem &pb, size_t iters, size_t reps)
+    /// One run of `pb`, kept in `m` when its iteration is the fastest so far,
+    /// with its own count of iterations (on several threads the runs may not
+    /// end on the same one); the making of the case, the fastest too.
+    void timed_run(Measure &m, const yams::api::Problem &pb, size_t iters)
     {
-        Measure m;
-        m.name = name;
-        // the run: the repetition whose iteration is the fastest, with its own
-        // count of iterations (on several threads the runs may not end on the
-        // same one); the making of the case, the fastest too
-        m.t_make = std::numeric_limits<double>::infinity();
-        double best = std::numeric_limits<double>::infinity();
-        for (size_t r = 0; r < reps; r++)
+        auto t0 = Clock::now();
+        auto sc = yams::api::make_case(pb);
+        const double t_make = seconds_since(t0);
+        m.t_make = m.last ? std::min(m.t_make, t_make) : t_make;
+        sc.max_geom = iters;
+        t0 = Clock::now();
+        yams::curvature_solver(sc);
+        const double t_run = seconds_since(t0);
+        const size_t iterations = sc.log.delta_pos_moy.size();
+        if (!m.last || t_run / std::max<size_t>(iterations, 1) < m.t_run / std::max<size_t>(m.iterations, 1))
         {
-            auto t0 = Clock::now();
-            auto sc = yams::api::make_case(pb);
-            m.t_make = std::min(m.t_make, seconds_since(t0));
-            sc.max_geom = iters;
-            t0 = Clock::now();
-            yams::curvature_solver(sc);
-            const double t_run = seconds_since(t0);
-            const size_t iterations = sc.log.delta_pos_moy.size();
-            if (const double t_it = t_run / std::max<size_t>(iterations, 1); t_it < best)
-            {
-                best = t_it;
-                m.t_run = t_run;
-                m.ni = sc.gi->g->nRows(), m.nj = sc.gi->g->nCols();
-                m.iterations = iterations;
-                m.converged = sc.converged, m.diverged = sc.diverged;
-            }
+            m.t_run = t_run;
+            m.ni = sc.gi->g->nRows(), m.nj = sc.gi->g->nCols();
+            m.iterations = iterations;
+            m.converged = sc.converged, m.diverged = sc.diverged;
+            m.last = std::make_shared<Case>(clone(sc));
         }
+    }
+
+    /// The phases of the iterations of `pb`, whose run is measured in `m`
+    Measure measure(Measure m, const yams::api::Problem &pb, size_t iters, size_t reps)
+    {
         if (m.iterations < 8 || m.diverged)
             return m;
         // the case as the iterations k end, and as the next ones end (another
@@ -295,8 +307,9 @@ namespace
         return n;
     }
 
-    constexpr auto usage = "bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...] [--csv=file]";
-    constexpr std::array option_names{"threads", "iters", "reps", "case", "sizes", "csv"};
+    constexpr auto usage = "bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...] "
+                           "[--kernels=reference,cached] [--csv=file]";
+    constexpr std::array option_names{"threads", "iters", "reps", "case", "sizes", "kernels", "csv"};
 
     int run(int argc, char **argv);
 }
@@ -330,6 +343,19 @@ int run(int argc, char **argv)
     const size_t iters = count(option(argc, argv, "iters", "100"), "--iters");
     const size_t reps = count(option(argc, argv, "reps", "5"), "--reps");
     const std::string only = option(argc, argv, "case", "");
+    std::vector<std::pair<std::string, yams::SolverKernels>> kernels;
+    {
+        std::stringstream list(option(argc, argv, "kernels", "reference"));
+        for (std::string s; std::getline(list, s, ',');)
+            if (s == "reference")
+                kernels.emplace_back(s, yams::SolverKernels::Reference);
+            else if (s == "cached")
+                kernels.emplace_back(s, yams::SolverKernels::Cached);
+            else
+                throw std::invalid_argument("--kernels: no kernels '" + s + "' (reference, cached)");
+        if (kernels.empty())
+            throw std::invalid_argument("--kernels: none given");
+    }
     const std::string csv_path = option(argc, argv, "csv", "");
     std::vector<std::array<size_t, 2>> sizes;
     {
@@ -359,10 +385,11 @@ int run(int argc, char **argv)
         if (!csv)
             throw std::invalid_argument("--csv: cannot write '" + csv_path + "'");
         // the phases and what follows are empty when not measured (replayed 0)
-        csv << "case,ni,nj,threads,iterations,converged,diverged,t_make_s,t_iteration_s,replayed";
+        csv << "case,kernels,ni,nj,threads,iterations,converged,diverged,t_make_s,t_iteration_s,replayed";
         for (const auto *p : phase_names)
             csv << ",t_" << p << "_s";
-        csv << ",replay_differences,t_eq_massflow_sweep_s,t_gas_sweep_s,t_massflow_sweep_s\n";
+        csv << ",replay_differences,t_eq_massflow_sweep_s,t_gas_sweep_s,t_massflow_sweep_s"
+               ",speedup_on_first_kernels,differences_with_first_kernels\n";
     }
     bool failed = false; // a case that threw, or whose replay is not the run
     std::printf("threads %d, at most %zu iterations, best of %zu\n", threads, iters, reps);
@@ -372,13 +399,23 @@ int run(int argc, char **argv)
             continue;
         for (const auto &[n_stations, n_streams] : sizes)
         {
-            auto pb = make();
-            pb.options.n_stations = n_stations;
-            pb.options.n_streams = n_streams;
-            Measure m;
+            // the runs: the kernels in turn at each repetition, so that a change
+            // of the machine's load weighs on all of them alike
+            std::vector<yams::api::Problem> problems;
+            std::vector<Measure> runs(kernels.size());
+            for (const auto &[kernel_name, kernel] : kernels)
+            {
+                auto pb = make();
+                pb.options.n_stations = n_stations;
+                pb.options.n_streams = n_streams;
+                pb.options.kernels = kernel;
+                problems.push_back(std::move(pb));
+            }
             try
             {
-                m = measure(name, pb, iters, reps);
+                for (size_t r = 0; r < reps; r++)
+                    for (size_t k = 0; k < kernels.size(); k++)
+                        timed_run(runs[k], problems[k], iters);
             }
             catch (const std::exception &e)
             {
@@ -387,46 +424,87 @@ int run(int argc, char **argv)
                 failed = true;
                 continue;
             }
-            const double t_it = m.t_run / std::max<size_t>(m.iterations, 1);
-            std::printf("\n%s %zux%zu (asked %zux%zu): %zu iterations%s, case made in %.1f ms\n", name.c_str(), m.ni, m.nj, n_stations,
-                        n_streams, m.iterations, m.diverged ? " (diverged)" : m.converged ? " (converged)" : "", 1e3 * m.t_make);
-            std::printf("  iteration            %10.1f us  %8.1f ns/point\n", 1e6 * t_it, 1e9 * t_it / (m.ni * m.nj));
-            double sum = 0.;
-            for (double p : m.phases)
-                sum += p;
-            if (m.replayed)
+            Measure first; // the first kernels' measure, for the others
+            for (size_t k = 0; k < kernels.size(); k++)
             {
-                for (size_t p = 0; p < m.phases.size(); p++)
-                    std::printf("    %-18s %10.1f us  %5.1f %% of the iteration\n", phase_names[p], 1e6 * m.phases[p], 100. * m.phases[p] / t_it);
-                std::printf("    their sum          %10.1f us  %5.1f %% (replay differences: %zu)\n", 1e6 * sum, 100. * sum / t_it,
-                            m.replay_differences);
-                std::printf("  stations: one eq_massflow at each %8.1f us, about %.1f evaluations per station and iteration\n",
-                            1e6 * m.t_eq_massflow, m.phases[2] / m.t_eq_massflow);
-                std::printf("    gas properties (twice) %6.1f us  %5.1f %% of it, about %.1f %% of the iteration\n", 1e6 * m.t_gas,
-                            100. * m.t_gas / m.t_eq_massflow, 100. * m.t_gas / m.t_eq_massflow * m.phases[2] / t_it);
-                std::printf("    mass flow integral %10.1f us  %5.1f %% of it\n", 1e6 * m.t_massflow, 100. * m.t_massflow / m.t_eq_massflow);
-            }
-            if (m.replay_differences > 0)
-            {
-                std::fprintf(stderr, "bench_solver: %s %zux%zu: the replay is not the solver's iteration (%zu values differ), "
-                                     "its phases are not the solver's\n", name.c_str(), m.ni, m.nj, m.replay_differences);
-                failed = true;
-            }
-            if (!m.replayed)
-                std::printf("  phases not measured: %s\n", m.diverged ? "the run diverged" : "under 8 iterations");
-            if (csv.is_open())
-            {
-                csv << m.name << ',' << m.ni << ',' << m.nj << ',' << threads << ',' << m.iterations << ',' << m.converged << ','
-                    << m.diverged << ',' << m.t_make << ',' << t_it << ',' << m.replayed;
+                const auto &[kernel_name, kernel] = kernels[k];
+                const auto &pb = problems[k];
+                Measure m = runs[k];
+                m.name = name;
+                try
+                {
+                    m = measure(m, pb, iters, reps);
+                }
+                catch (const std::exception &e)
+                {
+                    std::printf("\n%s %zux%zu: %s\n", name.c_str(), n_stations, n_streams, e.what());
+                    std::fprintf(stderr, "bench_solver: %s %zux%zu is not measured: %s\n", name.c_str(), n_stations, n_streams, e.what());
+                    failed = true;
+                    continue;
+                }
+                const double t_it = m.t_run / std::max<size_t>(m.iterations, 1);
+                std::printf("\n%s %zux%zu (asked %zux%zu), %s: %zu iterations%s, case made in %.1f ms\n", name.c_str(), m.ni, m.nj, n_stations,
+                            n_streams, kernel_name.c_str(), m.iterations, m.diverged ? " (diverged)" : m.converged ? " (converged)" : "", 1e3 * m.t_make);
+                std::printf("  iteration            %10.1f us  %8.1f ns/point\n", 1e6 * t_it, 1e9 * t_it / (m.ni * m.nj));
+                double sum = 0.;
+                for (double p : m.phases)
+                    sum += p;
                 if (m.replayed)
                 {
-                    for (double p : m.phases)
-                        csv << ',' << p;
-                    csv << ',' << m.replay_differences << ',' << m.t_eq_massflow << ',' << m.t_gas << ',' << m.t_massflow;
+                    for (size_t p = 0; p < m.phases.size(); p++)
+                        std::printf("    %-18s %10.1f us  %5.1f %% of the iteration\n", phase_names[p], 1e6 * m.phases[p], 100. * m.phases[p] / t_it);
+                    std::printf("    their sum          %10.1f us  %5.1f %% (replay differences: %zu)\n", 1e6 * sum, 100. * sum / t_it,
+                                m.replay_differences);
+                    std::printf("  stations: one eq_massflow at each %8.1f us, about %.1f evaluations per station and iteration\n",
+                                1e6 * m.t_eq_massflow, m.phases[2] / m.t_eq_massflow);
+                    std::printf("    gas properties (twice) %6.1f us  %5.1f %% of it, about %.1f %% of the iteration\n", 1e6 * m.t_gas,
+                                100. * m.t_gas / m.t_eq_massflow, 100. * m.t_gas / m.t_eq_massflow * m.phases[2] / t_it);
+                    std::printf("    mass flow integral %10.1f us  %5.1f %% of it\n", 1e6 * m.t_massflow, 100. * m.t_massflow / m.t_eq_massflow);
                 }
-                else
-                    csv << std::string(phase_names.size() + 4, ',');
-                csv << '\n';
+                // against the first kernels of the list
+                double speedup = 1.;
+                size_t differences_with_first = 0;
+                if (first.last)
+                {
+                    speedup = first.t_run / std::max<size_t>(first.iterations, 1) / t_it;
+                    differences_with_first = (m.iterations != first.iterations) + differences(*m.last, *first.last);
+                    std::printf("  %.2f times faster than %s; %zu values of its results differ\n", speedup, kernels.front().first.c_str(),
+                                differences_with_first);
+                    if (differences_with_first > 0)
+                    {
+                        std::fprintf(stderr, "bench_solver: %s %zux%zu: the results of %s are not those of %s (%zu values differ)\n",
+                                     name.c_str(), m.ni, m.nj, kernel_name.c_str(), kernels.front().first.c_str(), differences_with_first);
+                        failed = true;
+                    }
+                }
+                if (m.replay_differences > 0)
+                {
+                    std::fprintf(stderr, "bench_solver: %s %zux%zu: the replay is not the solver's iteration (%zu values differ), "
+                                         "its phases are not the solver's\n", name.c_str(), m.ni, m.nj, m.replay_differences);
+                    failed = true;
+                }
+                if (!m.replayed)
+                    std::printf("  phases not measured: %s\n", m.diverged ? "the run diverged" : "under 8 iterations");
+                if (csv.is_open())
+                {
+                    csv << m.name << ',' << kernel_name << ',' << m.ni << ',' << m.nj << ',' << threads << ',' << m.iterations << ',' << m.converged << ','
+                        << m.diverged << ',' << m.t_make << ',' << t_it << ',' << m.replayed;
+                    if (m.replayed)
+                    {
+                        for (double p : m.phases)
+                            csv << ',' << p;
+                        csv << ',' << m.replay_differences << ',' << m.t_eq_massflow << ',' << m.t_gas << ',' << m.t_massflow;
+                    }
+                    else
+                        csv << std::string(phase_names.size() + 4, ',');
+                    if (first.last && &kernel != &kernels.front().second)
+                        csv << ',' << speedup << ',' << differences_with_first;
+                    else
+                        csv << ",,";
+                    csv << '\n';
+                }
+                if (!first.last)
+                    first = m;
             }
             std::fflush(stdout);
         }

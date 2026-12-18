@@ -432,6 +432,9 @@ namespace yams::api
         /// about a tenth more iterations than DoubleDifferentiation; 0.5 by 5 to 11,
         /// for nearly twice the iterations.
         double curvature_blend{0.2};
+        /// How the stations' kernels are computed (GridInfo::kernels): the
+        /// results do not depend on it, the time does. Reference by default.
+        SolverKernels kernels{SolverKernels::Reference};
         /// The flow must cross the computing stations: cos(phi + gamma), the
         /// meridional velocity's component normal to the station, at least this on
         /// the initial grid (0.3: stations at most 72.5 deg off the normal to the
@@ -2075,6 +2078,7 @@ namespace yams::api
         sc.gi->RF_B = relax_constant;
         sc.gi->curvature = opt.curvature;
         sc.gi->curvature_blend = opt.curvature_blend;
+        sc.gi->kernels = opt.kernels;
         sc.gi->min_crossing_cos = opt.min_crossing_cos;
         // the meridional gradient's terms: Auto, on when a station of the initial
         // grid is crossed under warn_crossing_cos
