@@ -225,3 +225,9 @@ if(YAMS_INSTALL_DEV)
         DESTINATION ${YAMS_CMAKE_DIR}
     )
 endif()
+
+# the benchmarks of the solver (bench/), after yams::api, which they link
+option(BUILD_BENCH "Build the benchmarks of the solver (bench/)" OFF)
+if(BUILD_BENCH)
+    add_subdirectory(bench)
+endif()
