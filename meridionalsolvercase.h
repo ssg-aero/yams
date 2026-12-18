@@ -12,6 +12,26 @@
 namespace yams
 {
 
+    /// How the solver computes what it integrates across a station
+    /// (GridInfo::kernels): the results are the same, the time is not.
+    enum class SolverKernels
+    {
+        /// The solver as it was written: the reference the others are measured
+        /// against.
+        Reference,
+        /// Scalar code that computes once per evaluation of a station's mass
+        /// flow what Reference computes again at each use: the tangents, sines
+        /// and cosines of the points' angles (beta, eps, phi, gamma), which the
+        /// integration across the span does not change, the flow angle's where
+        /// their term is null (no entropy gradient along the stream line), and
+        /// the total conditions when the swirl has not changed since they were
+        /// computed. The same operations on the same values: the results are
+        /// Reference's to the last bit (a compiler allowed to contract a
+        /// product and a sum into one operation, -march=native, may round one
+        /// of the two differently).
+        Cached,
+    };
+
     template <typename T>
     struct GridInfo{
         std::shared_ptr< MeridionalGrid<T> > g;
@@ -77,6 +97,8 @@ namespace yams
         /// every iteration once the stream lines have moved (SolverDivergence under
         /// it; at 0, only a flow along or back across a station is stopped)
         T min_crossing_cos = 0.;
+        /// How the stations' kernels are computed: the results do not depend on it
+        SolverKernels kernels = SolverKernels::Reference;
     };
 
     enum class MeridionalBladeMode
