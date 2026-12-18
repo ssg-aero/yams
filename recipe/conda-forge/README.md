@@ -41,8 +41,9 @@ find_package(yams 0.2 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE yams::api)  # #include <meridionalapi.h>
 ```
 
-The installed headers are `meridionalapi.h` and the ones it includes, no
-others. `yams::api` links neither VTK nor gbs-render, so none of the MSVC
+The installed headers are `meridionalapi.h`, `streamtube.h` (the stream tubes
+of a result and the blade-to-blade case along one; since 0.2.1) and the ones
+they include, no others. `yams::api` links neither VTK nor gbs-render, so none of the MSVC
 options of the VTK targets (`cmake/MsvcImportedOptions.cmake`) reaches an
 application built with clang++ on Windows. gbs' CMake package still looks for
 its own dependencies by their CMake packages: besides `yams-turbo`, the
