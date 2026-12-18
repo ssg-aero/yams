@@ -412,14 +412,19 @@ namespace yams
                         k2 = with(bld.slip(l2));
                     else
                     {
+                        // (the slip factor is found for the flow's angle, without the
+                        // deviation, as yams::api::design_to_direct finds it)
                         const auto &b = g(i2 - 1, j);
                         const T dm = te.m - b.m, u2 = std::abs(te.y * bld.omg), w = slip_weight(g, bld, i2 - 1, j);
+                        T sigma = 1, ks = bet2;
                         for (int it = 0; it < 8; it++)
                         {
-                            const T kb = bet(i2 - 1) - w * (bet2s - k2);
-                            k2 = with(bld.design_slip(l2, u2 > 0 ? te.Vm / u2 : T{}, k2, dm > 0 ? (k2 - kb) / dm : T{},
-                                                    dm > 0 ? (te.y - b.y) / dm : T{}, te.y));
+                            const T kb = bet(i2 - 1) - w * (bet2 - ks);
+                            sigma = bld.design_slip(l2, u2 > 0 ? te.Vm / u2 : T{}, ks, dm > 0 ? (ks - kb) / dm : T{},
+                                                    dm > 0 ? (te.y - b.y) / dm : T{}, te.y);
+                            ks = std::atan(std::tan(bet2) + (1. - sigma) * te.y * bld.omg / te.Vm);
                         }
+                        k2 = with(sigma);
                     }
                 }
                 catch (const std::exception &)
@@ -494,7 +499,6 @@ namespace yams
         const auto &hub = g(i1, 0), &shroud = g(i1, nj - 1);
         in.hub_r1 = hub.y, in.hub_vm1 = hub.Vm, in.hub_wu1 = hub.Vu - bld.omg * hub.y, in.hub_k1 = metal(hub);
         in.shroud_r1 = shroud.y, in.shroud_vm1 = shroud.Vm, in.shroud_wu1 = shroud.Vu - bld.omg * shroud.y, in.shroud_k1 = metal(shroud);
-        in.designed = designed;
         in.throat_width = in.throat_m = in.throat_area = 0.;
         if (bld.loss_throat_width)
         {

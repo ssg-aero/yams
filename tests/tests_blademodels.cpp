@@ -6,8 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <iterator>
 #include <numbers>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 // The blade models' registry (blademodels.h) with models made here: yams carries
@@ -17,6 +19,8 @@ namespace
     double stub_sigma(const yams_slip_input *in) { return 0.9 - 0.05 * in->l; }
     // sigma falling with the flow coefficient, per stream line
     double stub_sigma_flow(const yams_slip_input *in) { return 0.95 - 0.2 * in->phi2; }
+    // sigma moving with the metal angle of the trailing edge and its slope
+    double stub_sigma_angle(const yams_slip_input *in) { return 0.85 + 0.1 * std::sin(in->k2) + 0.03 * std::tanh(0.02 * in->dk_dm); }
     double stub_sigma_nan(const yams_slip_input *) { return std::nan(""); }
     // a model that has something to say over mid span, with the flow it was given
     int stub_warning(const yams_slip_input *in, char *text, int size)
@@ -81,6 +85,7 @@ namespace
             {"stub_impeller", stub_sigma, YAMS_SLIP_CENTRIFUGAL},
             {"stub_rotor", stub_sigma, YAMS_SLIP_ROTOR},
             {"stub_turning", stub_sigma, YAMS_SLIP_TURNING},
+            {"stub_angle", stub_sigma_angle, YAMS_SLIP_TURNING},
             {"stub_nan", stub_sigma_nan, 0},
             {"stub_warns", stub_sigma, 0, stub_warning},
             {"stub_flow_warns", stub_sigma_flow, YAMS_SLIP_FLOW, stub_warning},
@@ -101,7 +106,7 @@ namespace
             {"stub_loss_nan", stub_loss_nan, 0, nullptr},
             {"stub_loss_warns", stub_loss, YAMS_LOSS_MEAN_LINE, stub_loss_warning},
         };
-        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, 12, late, 1, early, 1, deviation, 1,
+        static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, std::size(slip), late, 1, early, 1, deviation, 1,
                                                 nullptr, nullptr, nullptr, nullptr, loss, 6, nullptr};
         static const bool done = (yams::blade_models::register_models(table), true);
         (void)done;
@@ -477,7 +482,6 @@ TEST_CASE("blademodels.loss")
         const auto [i_le, i_te] = res.rows[0];
         // (the last stream line asked, the shroud's, once the run is solved)
         const auto &in = last_loss_input;
-        CHECK(in.designed == 0);
         CHECK(in.n == int(i_te - i_le + 1));
         CHECK(in.l == doctest::Approx(1.));
         CHECK(in.omega == doctest::Approx(80000. * std::numbers::pi / 30.));
@@ -549,22 +553,25 @@ TEST_CASE("blademodels.loss")
         }
     }
     // a designed row: no metal angle yet, the model is given those its design
-    // returns (the flow's at the leading edge, less the slip's share after)
-    for (bool slip : {false, true})
+    // returns (the flow's at the leading edge, less the slip's share after),
+    // without slip, with a model of the flow, and with one that takes the metal
+    // angle it sets (found with it)
+    for (const char *slip_model : {"", "stub_flow", "stub_angle"})
     {
-        CAPTURE(slip);
+        const std::string slip_name = slip_model;
+        CAPTURE(slip_name);
+        const bool slip = !slip_name.empty();
         auto pb = impeller();
         pb.rows[0].metal_angle = nullptr;
         pb.rows[0].design = Design{.work_coefficient = [](double l) { return 0.7 - 0.05 * l; }};
         if (slip)
-            pb.rows[0].slip = Slip{.distribution = "stub_late", .model = "stub_flow"};
+            pb.rows[0].slip = Slip{.distribution = slip_name == "stub_angle" ? "linear" : "stub_late", .model = slip_model};
         pb.rows[0].loss = Loss{.model = "stub_loss"};
         last_loss_k = {};
         last_loss_input = {};
         const auto res = solve(pb);
         REQUIRE(res.status == Status::Converged);
         check(res, [](double l) { return 0.05 + 0.1 * l; });
-        CHECK(last_loss_input.designed == 1);
         // (the last stream line asked, the shroud's; the case is now DIRECT,
         // with the metal angles of the design)
         const auto &g = *res.solver_case.gi->g;

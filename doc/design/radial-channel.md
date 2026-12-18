@@ -460,9 +460,9 @@ de la rangée, que yams intègre à travers les lignes de courant.
 Une rangée en mode conception n'a pas encore d'angle métal : le modèle reçoit
 ceux que la conception lui donnerait pour l'écoulement de l'itération (l'angle
 de l'écoulement relatif, moins les parts du glissement et de la déviation,
-comme `switch_to_direct`), et un indicateur `designed` : au bord d'attaque
-l'angle est celui de l'écoulement, et un modèle qui a sa propre incidence de
-dessin peut y placer l'aube. La rugosité donnée est une Ra. Un calcul n'est dit convergé que
+comme `switch_to_direct`) : au bord d'attaque l'angle est celui de
+l'écoulement (incidence nulle), et le coefficient est celui de l'aube que la
+conception rend. La rugosité donnée est une Ra. Un calcul n'est dit convergé que
 si les coefficients des modèles ont cessé de bouger (`SolverCase::loss_tolerance`),
 et le résultat avertit quand un coefficient dépasse ce que le solveur retire
 (95 % de la pression totale relative).

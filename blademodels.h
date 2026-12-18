@@ -128,7 +128,10 @@ typedef struct yams_deviation_model
 /// meridional direction, signed as yams' beta = atan2(Wu, Vm). The arrays have n
 /// points, from the leading edge (index 0) to the trailing edge (n - 1), on the
 /// row's computing stations; they belong to the caller and live for the call
-/// only.
+/// only. A row that yams is designing has no metal angle yet: `k` are those its
+/// design would give the blades for this flow (the relative flow's angle, less
+/// the shares of the row's slip and deviation; at the leading edge, the flow's:
+/// no incidence), the blades yams returns once the design is solved.
 typedef struct yams_loss_input
 {
     int n;             ///< points of the stream line in the row, 2 at least
@@ -169,12 +172,6 @@ typedef struct yams_loss_input
     double throat_width;
     double throat_m;
     double throat_area;
-    /// 1 when the row is being designed by yams (it has no metal angle yet), 0
-    /// otherwise. `k` are then the angles the design would give the blades for
-    /// this flow: the relative flow's, less the shares of the row's slip and
-    /// deviation; at the leading edge, the flow's (no incidence). A model
-    /// that has its own design incidence can take the blades set at it.
-    int designed;
 } yams_loss_input;
 
 /// yams_loss_model::flags
