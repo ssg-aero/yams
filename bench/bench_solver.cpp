@@ -3,7 +3,7 @@
 // measured against. Not a test: built with -DBUILD_BENCH=ON, run by hand.
 //
 //   bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...]
-//                [--kernels=reference,cached,algebraic] [--csv=file]
+//                [--kernels=reference,cached,algebraic,simd] [--csv=file]
 //
 // --kernels: the solver's kernels to measure (yams::SolverKernels), the
 // reference alone by default. The others are compared with the first: how
@@ -337,7 +337,7 @@ namespace
     }
 
     constexpr auto usage = "bench_solver [--threads=n] [--iters=n] [--reps=n] [--case=name] [--sizes=31x11,61x21,...] "
-                           "[--kernels=reference,cached,algebraic] [--csv=file]";
+                           "[--kernels=reference,cached,algebraic,simd] [--csv=file]";
     constexpr std::array option_names{"threads", "iters", "reps", "case", "sizes", "kernels", "csv"};
 
     int run(int argc, char **argv);
@@ -382,8 +382,10 @@ int run(int argc, char **argv)
                 kernels.emplace_back(s, yams::SolverKernels::Cached);
             else if (s == "algebraic")
                 kernels.emplace_back(s, yams::SolverKernels::Algebraic);
+            else if (s == "simd")
+                kernels.emplace_back(s, yams::SolverKernels::Simd);
             else
-                throw std::invalid_argument("--kernels: no kernels '" + s + "' (reference, cached, algebraic)");
+                throw std::invalid_argument("--kernels: no kernels '" + s + "' (reference, cached, algebraic, simd)");
         if (kernels.empty())
             throw std::invalid_argument("--kernels: none given");
     }
@@ -424,6 +426,7 @@ int run(int argc, char **argv)
                "vm_relative_difference,ps_relative_difference,position_difference\n";
     }
     bool failed = false; // a case that threw, or whose replay is not the run
+    std::printf("simd kernels: %s, %zu doubles at a time\n", yams::simd::arch(), yams::simd::width);
     std::printf("threads %d, at most %zu iterations, best of %zu\n", threads, iters, reps);
     for (const auto &[name, make] : cases)
     {
@@ -496,22 +499,22 @@ int run(int argc, char **argv)
                 // against the first kernels of the list
                 double speedup = 1.;
                 size_t differences_with_first = 0;
-                Deviation far;
+                Deviation apart;
                 long iterations_more = 0;
                 if (first.last)
                 {
                     speedup = first.t_run / std::max<size_t>(first.iterations, 1) / t_it;
                     differences_with_first = (m.iterations != first.iterations) + differences(*m.last, *first.last);
-                    far = deviation(*m.last, *first.last);
+                    apart = deviation(*m.last, *first.last);
                     iterations_more = static_cast<long>(m.iterations) - static_cast<long>(first.iterations);
                     std::printf("  %.2f times faster than %s; %zu values of its results differ\n", speedup, kernels.front().first.c_str(),
                                 differences_with_first);
                     if (differences_with_first > 0)
                         std::printf("    %+ld iterations; largest relative difference: Vm %.1e, Ps %.1e, positions %.1e of the largest radius\n",
-                                    iterations_more, far.vm, far.ps, far.position);
+                                    iterations_more, apart.vm, apart.ps, apart.position);
                     // (Reference and Cached are the same to the last bit)
-                    if (differences_with_first > 0 && kernel != yams::SolverKernels::Algebraic &&
-                        kernels.front().second != yams::SolverKernels::Algebraic)
+                    auto exact = [](yams::SolverKernels k) { return k == yams::SolverKernels::Reference || k == yams::SolverKernels::Cached; };
+                    if (differences_with_first > 0 && exact(kernel) && exact(kernels.front().second))
                     {
                         std::fprintf(stderr, "bench_solver: %s %zux%zu: the results of %s are not those of %s (%zu values differ)\n",
                                      name.c_str(), m.ni, m.nj, kernel_name.c_str(), kernels.front().first.c_str(), differences_with_first);
@@ -539,8 +542,8 @@ int run(int argc, char **argv)
                     else
                         csv << std::string(phase_names.size() + 4, ',');
                     if (first.last && &kernel != &kernels.front().second)
-                        csv << ',' << speedup << ',' << differences_with_first << ',' << iterations_more << ',' << far.vm << ','
-                            << far.ps << ',' << far.position;
+                        csv << ',' << speedup << ',' << differences_with_first << ',' << iterations_more << ',' << apart.vm << ','
+                            << apart.ps << ',' << apart.position;
                     else
                         csv << ",,,,,,";
                     csv << '\n';

@@ -65,6 +65,31 @@ find_package(GBS 0.7 CONFIG REQUIRED)
 # find_package(xtensor REQUIRED)
 # find_package(xsimd REQUIRED)
 # add_definitions(-DXTENSOR_USE_XSIMD)
+# SolverKernels::Simd (simdkernels.h): with YAMS_SIMD its kernels are computed
+# several points at a time with xsimd; without, they are scalar loops and no
+# dependency is added. YAMS_SIMD_AVX2 builds everything here for AVX2 and FMA
+# (4 doubles at a time instead of 2): for this machine's use, not for a
+# package (an older CPU ends on an illegal instruction). The compiler is then
+# told not to contract a product and a sum into one operation, so that the
+# code outside the kernels rounds as it does without the option.
+option(YAMS_SIMD "Build SolverKernels::Simd with xsimd" OFF)
+option(YAMS_SIMD_AVX2 "With YAMS_SIMD: build for AVX2 and FMA (the CPU must support them): not for packages" OFF)
+if(YAMS_SIMD)
+    find_package(xsimd REQUIRED)
+    add_compile_definitions(YAMS_SIMD)
+    link_libraries(xsimd)
+    if(YAMS_SIMD_AVX2)
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_compile_options(/arch:AVX2 /clang:-ffp-contract=off) # clang-cl
+        elseif(MSVC)
+            add_compile_options(/arch:AVX2) # (/fp:precise, its default, does not contract)
+        else()
+            add_compile_options(-mavx2 -mfma -ffp-contract=off)
+        endif()
+    endif()
+elseif(YAMS_SIMD_AVX2)
+    message(FATAL_ERROR "YAMS_SIMD_AVX2 needs YAMS_SIMD")
+endif()
 # Python Dev
 find_package (
     Python3 COMPONENTS 
@@ -169,6 +194,12 @@ target_include_directories(yams_api INTERFACE
 target_compile_features(yams_api INTERFACE cxx_std_23)
 # (CMAKE_DL_LIBS: blademodels.h loads the blade models plugin)
 target_link_libraries(yams_api INTERFACE GBS::gbs ${CMAKE_DL_LIBS})
+# (YAMS_SIMD is this build's: an application of the installed yams::api that
+# wants xsimd's kernels defines YAMS_SIMD and links xsimd itself)
+if(YAMS_SIMD)
+    target_compile_definitions(yams_api INTERFACE $<BUILD_INTERFACE:YAMS_SIMD>)
+    target_link_libraries(yams_api INTERFACE $<BUILD_INTERFACE:xsimd>)
+endif()
 
 # meridionalapi.h and streamtube.h (the stream tubes of a meridional result
 # and the blade-to-blade case along one, namespace yams::api too), the headers
@@ -188,6 +219,7 @@ set(YAMS_API_HEADERS
     meridionalsolvercase.h
     meshtools.h
     parallel.h
+    simdkernels.h
     solvercasetools.h
     streamtube.h
 )

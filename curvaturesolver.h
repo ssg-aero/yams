@@ -7,6 +7,7 @@
 #include <gbs/bscapprox.h>
 #include <meshtools.h>
 #include <parallel.h>
+#include <simdkernels.h>
 
 #include <algorithm>
 #include <array>
@@ -211,6 +212,35 @@ namespace yams
         return compute_massflow(gi, i, [&g = *gi.g, i](size_t j) -> const auto & { return g(i, j); });
     }
 
+    namespace detail
+    {
+        /// The arrays of a station's points for the kernels of simdkernels.h
+        /// (SolverKernels::Simd), of size simd::padded_size(nj), padded with 1
+        template <typename T>
+        struct GasScratch
+        {
+            std::vector<T> x, k, pw;                    ///< the totals' powers: x^k
+            std::vector<T> Tt, Pt, Vm, Vu, Cp, Ts, Ps;  ///< the static state
+            std::vector<T> s;                           ///< the totals' entropy
+            std::vector<unsigned char> need;            ///< points whose entropy is to be computed
+            /// @param n simd::padded_size(nj), the caller's (it calls the kernels)
+            void resize(size_t nj, size_t n)
+            {
+                // (the values past nj stay the 1 they are made with)
+                if (x.size() != n)
+                    for (auto *v : {&x, &k, &pw, &Tt, &Pt, &Vm, &Vu, &Cp, &Ts, &Ps, &s})
+                        v->assign(n, T(1));
+                need.assign(nj, 0);
+            }
+        };
+        template <typename T>
+        GasScratch<T> &gas_scratch()
+        {
+            thread_local GasScratch<T> scratch;
+            return scratch;
+        }
+    }
+
     /// The gas' state at station i from its velocities: the total conditions
     /// from the station upstream and the work done (`totals`; false keeps
     /// those the points have, for a caller that knows they would come out the
@@ -227,13 +257,41 @@ namespace yams
         auto &g = *gi.g;
         auto nj = g.nCols();
         bool ga_changed = false, totals_stale = false;
-        // (SolverKernels::Algebraic) x^k, and the entropy of total conditions
-        const bool algebraic = gi.kernels == SolverKernels::Algebraic;
+        // (SolverKernels::Algebraic, Simd) x^k, and the entropy of total conditions
+        const bool simd = gi.kernels == SolverKernels::Simd && std::is_same_v<T, double>;
+        const bool algebraic = gi.kernels == SolverKernels::Algebraic || gi.kernels == SolverKernels::Simd;
         auto power = [algebraic](T x, T k) { return !algebraic ? std::pow(x, k) : x == T(1) ? T(1) : std::exp(k * std::log(x)); };
         auto entropy = [&gi](const auto &gp) { return gp.Cp * std::log(gp.Tt / gi.Tref) - gi.R * std::log(gp.Pt / gi.Pref); };
+        // (Simd) the station's arrays
+        auto &c = detail::gas_scratch<T>();
+        if (simd)
+            c.resize(nj, simd::padded_size(nj));
+        // the power of a point's isentropic total pressure: (Simd) computed
+        // before the loop for all the station's points
+        auto power_at = [&c, &power, simd](size_t j, T x, T k) { return simd ? c.pw[j] : power(x, k); };
 
         if (i != 0 && totals) // except inlet
         {
+            if constexpr (std::is_same_v<T, double>)
+                if (simd)
+                {
+                    // the powers the loop below takes: of the total temperature's
+                    // ratio to the point the total pressure is taken from (the
+                    // leading edge's past it in a row, else the upstream one)
+                    for (auto j = 0; j < nj; j++)
+                    {
+                        const auto &g1 = g(i - 1, j);
+                        const auto &g2 = g(i, j);
+                        const T H = g1.H + g2.omg * (g2.y * g2.Vu - g1.y * g1.Vu);
+                        const T Tt = g1.Tt + (H - g1.H) / (0.5 * (g1.Cp + g2.Cp));
+                        const T ga = 0.5 * (g1.ga + g2.ga);
+                        const bool past_le = g2.iB >= 0 && i > solver_case.bld_info_lst[g2.iB].i1;
+                        const auto &from = past_le ? g(solver_case.bld_info_lst[g2.iB].i1, j) : g1;
+                        c.x[j] = Tt / from.Tt;
+                        c.k[j] = ga / (ga - 1);
+                    }
+                    simd::power(nj, c.x.data(), c.k.data(), c.pw.data());
+                }
             // Compute totals values
             for (auto j = 0; j < nj; j++)
             {
@@ -248,7 +306,7 @@ namespace yams
                 auto ga = 0.5 * (g1.ga + g2.ga);
                 if(g2.iB<0)
                 {
-                    auto P2is = g1.Pt * power(g2.Tt / g1.Tt, ga / (ga - 1));
+                    auto P2is = g1.Pt * power_at(j, g2.Tt / g1.Tt, ga / (ga - 1));
                     g2.Pt = P2is - 0.5 * g1.rho * g1.omg_ * f_sqW(g1);
                 }
                 else
@@ -265,7 +323,7 @@ namespace yams
                             omg_ = solver_case.bld_info_lst[g2.iB].omg_(g_le.l / g(i1, nj - 1).l);
                             omg_ *= (g2.m - g_le.m) / (g_te.m - g_le.m);
                         }
-                        auto P2is = g_le.Pt * power(g2.Tt / g_le.Tt, ga / (ga - 1));
+                        auto P2is = g_le.Pt * power_at(j, g2.Tt / g_le.Tt, ga / (ga - 1));
                         if (const auto &held = solver_case.loss_held; size_t(g2.iB) < held.size() && size_t(j) < held[g2.iB].size())
                         {
                             // A relative total pressure loss taken at the leading
@@ -280,7 +338,7 @@ namespace yams
                     }
                     else
                     {
-                        auto P2is = g1.Pt * power(g2.Tt / g1.Tt, ga / (ga - 1));
+                        auto P2is = g1.Pt * power_at(j, g2.Tt / g1.Tt, ga / (ga - 1));
                         g2.Pt = P2is - 0.5 * g1.rho * g1.omg_ * f_sqW(g1);
                     }
                 }
@@ -288,17 +346,55 @@ namespace yams
                 // point's when they are its (but the inlet's, which is that of
                 // its static conditions as given, and one that is not a number)
                 if (algebraic)
-                    g2.s = i > 1 && g2.Tt == g1.Tt && g2.Pt == g1.Pt && g2.Cp == g1.Cp && g1.s == g1.s ? g1.s : entropy(g2);
+                {
+                    const bool upstream = i > 1 && g2.Tt == g1.Tt && g2.Pt == g1.Pt && g2.Cp == g1.Cp && g1.s == g1.s;
+                    if (upstream)
+                        g2.s = g1.s;
+                    else if (simd)
+                        c.need[j] = 1; // computed below, with the station's others
+                    else
+                        g2.s = entropy(g2);
+                }
             }
+            if constexpr (std::is_same_v<T, double>)
+                if (simd && std::any_of(c.need.begin(), c.need.end(), [](auto n) { return n != 0; }))
+                {
+                    for (auto j = 0; j < nj; j++)
+                        c.Tt[j] = g(i, j).Tt, c.Pt[j] = g(i, j).Pt, c.Cp[j] = g(i, j).Cp;
+                    simd::entropy(nj, c.Tt.data(), c.Pt.data(), c.Cp.data(), gi.Tref, gi.Pref, gi.R, c.s.data());
+                    for (auto j = 0; j < nj; j++)
+                        if (c.need[j])
+                            g(i, j).s = c.s[j];
+                }
         }
+        if constexpr (std::is_same_v<T, double>)
+            if (simd)
+            {
+                // the static state of the station's points (the loop below takes it)
+                for (auto j = 0; j < nj; j++)
+                {
+                    const auto &gp = g(i, j);
+                    c.Tt[j] = gp.Tt, c.Pt[j] = gp.Pt, c.Vm[j] = gp.Vm, c.Vu[j] = gp.Vu, c.Cp[j] = gp.Cp;
+                    c.k[j] = gp.ga / (gp.ga - 1);
+                }
+                simd::static_state(nj, c.Tt.data(), c.Pt.data(), c.Vm.data(), c.Vu.data(), c.Cp.data(), c.k.data(), c.Ts.data(), c.Ps.data());
+            }
 
         // Compute static values
         for (auto j = 0; j < nj; j++)
         {
             auto &gp = g(i, j);
             // TODO use Coolprop
-            gp.Ts = gp.Tt - f_sqV(gp) / 2. / gp.Cp;
-            gp.Ps = gp.Pt * power(gp.Ts / gp.Tt, gp.ga / (gp.ga - 1));
+            if (simd)
+            {
+                gp.Ts = c.Ts[j];
+                gp.Ps = c.Ps[j];
+            }
+            else
+            {
+                gp.Ts = gp.Tt - f_sqV(gp) / 2. / gp.Cp;
+                gp.Ps = gp.Pt * power(gp.Ts / gp.Tt, gp.ga / (gp.ga - 1));
+            }
             // gp.rho = gp.rho + 0.01*(gp.Ps / gi.R / gp.Ts-gp.rho);
             // TODO update cp
             const T ga = 1. / (1. - gi.R / gp.Cp);
@@ -380,6 +476,9 @@ namespace yams
             /// tan(eps), cos(eps), sin(phi), cos(gamma), tan(beta), cos(beta),
             /// sin(beta) of the station's points (the last six: with eq_bet only)
             std::vector<T> te, ce, sp, cg, tb, cb, sb;
+            /// (SolverKernels::Simd) an array of the station's angles, and of
+            /// the velocities their flow angle is taken from
+            std::vector<T> a, wu, vm;
             /// The points' total conditions are those compute_gas_properties
             /// would give now
             bool totals_fresh = false;
@@ -479,10 +578,31 @@ namespace yams
         const auto &g = *gi.g;
         const size_t nj = g.nCols();
         auto &c = detail::station_scratch<T>();
-        c.te.resize(nj), c.tb.resize(nj);
+        // (whole batches for the kernels of simdkernels.h)
+        const size_t n_padded = simd::padded_size(nj);
+        c.te.resize(n_padded), c.tb.resize(n_padded);
         if (with_beta)
-            c.ce.resize(nj), c.sp.resize(nj), c.cg.resize(nj), c.cb.resize(nj), c.sb.resize(nj);
-        const bool algebraic = gi.kernels == SolverKernels::Algebraic;
+            c.ce.resize(n_padded), c.sp.resize(n_padded), c.cg.resize(n_padded), c.cb.resize(n_padded), c.sb.resize(n_padded);
+        const bool algebraic = gi.kernels == SolverKernels::Algebraic || gi.kernels == SolverKernels::Simd;
+        const bool simd = gi.kernels == SolverKernels::Simd && std::is_same_v<T, double>;
+        // (Simd) the sines and cosines of the rows' angles, on the station's arrays
+        if constexpr (std::is_same_v<T, double>)
+            if (simd && with_beta)
+            {
+                const size_t n = simd::padded_size(nj);
+                for (auto *v : {&c.sp, &c.cg, &c.cb, &c.sb, &c.a})
+                    if (v->size() != n)
+                        v->assign(n, T(1));
+                for (size_t j = 0; j < nj; j++)
+                    c.a[j] = g(i, j).phi;
+                simd::sincos(nj, c.a.data(), c.sp.data(), nullptr);
+                for (size_t j = 0; j < nj; j++)
+                    c.a[j] = g(i, j).gam;
+                simd::sincos(nj, c.a.data(), nullptr, c.cg.data());
+                for (size_t j = 0; j < nj; j++)
+                    c.a[j] = g(i, j).bet;
+                simd::sincos(nj, c.a.data(), c.sb.data(), c.cb.data());
+            }
         // (cap_angle's limit: a beta under it was not capped)
         const T beta_cap = 80 * (std::numbers::pi_v<T> / 180);
         for (size_t j = 0; j < nj; j++)
@@ -506,10 +626,13 @@ namespace yams
             if (with_beta)
             {
                 c.ce[j] = gp.eps == T(0) ? T(1) : cos(gp.eps);
-                c.sp[j] = sin(gp.phi);
-                c.cg[j] = cos(gp.gam);
-                c.cb[j] = cos(gp.bet);
-                c.sb[j] = sin(gp.bet);
+                if (!simd)
+                {
+                    c.sp[j] = sin(gp.phi);
+                    c.cg[j] = cos(gp.gam);
+                    c.cb[j] = cos(gp.bet);
+                    c.sb[j] = sin(gp.bet);
+                }
                 c.tb[j] = c.sb[j] / c.cb[j];
             }
             else
@@ -538,14 +661,31 @@ namespace yams
         auto &gi=*(solver_case.gi);
         auto &g = *gi.g;
         auto nj = g.nCols();
+        const bool simd = gi.kernels == SolverKernels::Simd && std::is_same_v<T, double>;
         for (auto j = 0; j < nj; j++)
         {
             if (i > 0)
             {
                 g(i, j).Vu = g(i, j).y > 0. ? g(i - 1, j).y * g(i - 1, j).Vu / g(i, j).y : 0.;
             }
-            g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
+            if (!simd)
+                g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg , g(i, j).Vm); // <- lag from previous
         }
+        if constexpr (std::is_same_v<T, double>)
+            if (simd)
+            {
+                // the same beta, of the station's points together
+                auto &c = detail::station_scratch<T>();
+                const size_t n = simd::padded_size(nj);
+                for (auto *v : {&c.a, &c.wu, &c.vm})
+                    if (v->size() != n)
+                        v->assign(n, T(1));
+                for (auto j = 0; j < nj; j++)
+                    c.wu[j] = g(i, j).Vu - g(i, j).y * g(i, j).omg, c.vm[j] = g(i, j).Vm;
+                simd::atan2(nj, c.wu.data(), c.vm.data(), c.a.data());
+                for (auto j = 0; j < nj; j++)
+                    g(i, j).bet = c.a[j];
+            }
 
         span_integrate(solver_case, vmi, i, eq_vu, integrate);
     }

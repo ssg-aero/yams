@@ -168,13 +168,17 @@ TEST_CASE("kernels.algebraic_is_reference_but_for_rounding")
     // iteration, its values not compared (the entropy of a point whose static
     // temperature is not positive is a number with Algebraic, not with
     // Reference).
+    // SolverKernels::Simd is held to the same: Algebraic with the elementary
+    // functions on the arrays of a station, xsimd's when built with YAMS_SIMD.
     using yams::api::Status;
+    for (const auto kernels : {yams::SolverKernels::Algebraic, yams::SolverKernels::Simd})
     for (const auto &[name, status, make] : kernels_cases())
     {
         CAPTURE(name);
+        CAPTURE(int(kernels));
         auto pb = make();
         const auto reference = yams::api::solve(pb);
-        pb.options.kernels = yams::SolverKernels::Algebraic;
+        pb.options.kernels = kernels;
         const auto algebraic = yams::api::solve(pb);
         REQUIRE(algebraic.status == status);
         if (status == Status::Diverged)
@@ -197,7 +201,7 @@ TEST_CASE("kernels.algebraic_is_reference_but_for_rounding")
                     worst = std::max(worst, std::abs(d));
                 }
             }
-        MESSAGE(name << ": largest relative difference " << worst);
+        MESSAGE(std::string(kernels == yams::SolverKernels::Simd ? "simd, " : "algebraic, ") << name << ": largest relative difference " << worst);
         REQUIRE(worst < 1e-8);
     }
 }
@@ -223,8 +227,11 @@ TEST_CASE("kernels.algebraic_inlet_static_conditions")
         return sc;
     };
     const auto reference = solved(yams::SolverKernels::Reference);
-    const auto algebraic = solved(yams::SolverKernels::Algebraic);
     REQUIRE(reference.log.delta_pos_max.size() > 10);
+    for (const auto kernels : {yams::SolverKernels::Algebraic, yams::SolverKernels::Simd})
+    {
+    CAPTURE(int(kernels));
+    const auto algebraic = solved(kernels);
     REQUIRE(algebraic.log.delta_pos_max.size() == reference.log.delta_pos_max.size());
     const auto &a = *algebraic.gi->g, &r = *reference.gi->g;
     for (size_t i = 0; i < r.nRows(); i++)
@@ -234,6 +241,7 @@ TEST_CASE("kernels.algebraic_inlet_static_conditions")
             REQUIRE(a(i, j).Vm == doctest::Approx(r(i, j).Vm).epsilon(1e-9));
             REQUIRE(a(i, j).Ps == doctest::Approx(r(i, j).Ps).epsilon(1e-9));
         }
+    }
 }
 
 TEST_CASE("kernels.algebraic_stops_on_a_flow_that_is_not_physical")
@@ -264,4 +272,125 @@ TEST_CASE("kernels.algebraic_stops_on_a_flow_that_is_not_physical")
     REQUIRE(algebraic.diverged);
     REQUIRE(!algebraic.divergence.empty());
     REQUIRE(algebraic.log.delta_pos_max.size() < 100);
+}
+
+TEST_CASE("kernels.simd_without_xsimd_is_algebraic")
+{
+    // Built without YAMS_SIMD the kernels of simdkernels.h are scalar loops of
+    // the standard library's functions, in Algebraic's order: the same results
+    // to the last bit. (With xsimd the functions are its own: the test above;
+    // this one then has nothing to compare. The CI builds without on Windows.)
+    MESSAGE("simd kernels: " << std::string(yams::simd::arch()) << ", " << yams::simd::width << " at a time");
+    if (yams::simd::width != 1)
+        return;
+    for (const auto &[name, status, make] : kernels_cases())
+    {
+        CAPTURE(name);
+        auto pb = make();
+        pb.options.kernels = yams::SolverKernels::Algebraic;
+        const auto algebraic = yams::api::solve(pb);
+        pb.options.kernels = yams::SolverKernels::Simd;
+        const auto simd = yams::api::solve(pb);
+        REQUIRE(simd.status == algebraic.status);
+        REQUIRE(simd.iterations == algebraic.iterations);
+        if (status == yams::api::Status::Diverged)
+            continue;
+        REQUIRE(differences(*simd.solver_case.gi->g, *algebraic.solver_case.gi->g) == 0);
+    }
+}
+
+TEST_CASE("kernels.simd_stops_on_a_flow_that_is_not_physical")
+{
+    // (as Algebraic's, above: the entropy not a number where Ts is not positive)
+    auto pb = yams::tests::rotor37(60.);
+    yams::api::Design design;
+    design.work_coefficient = [](double) { return 4.; };
+    pb.rows[0].design = design;
+    pb.options.compressible = false;
+    pb.options.kernels = yams::SolverKernels::Simd;
+    auto sc = yams::api::make_case(pb);
+    sc.max_geom = 150;
+    yams::curvature_solver(sc);
+    REQUIRE(sc.diverged);
+    REQUIRE(!sc.divergence.empty());
+    REQUIRE(sc.log.delta_pos_max.size() < 100);
+}
+
+TEST_CASE("kernels.simd_functions")
+{
+    // The kernels of simdkernels.h against the standard library's functions,
+    // on values that fill several batches and one in part, and on the values
+    // the solver gives them at a station that has no velocity yet: a ratio of
+    // 1, and atan2(+-0, +-0), which is 0 or pi of y's sign.
+    const std::vector<double> xs{1., 0.5, 2., 1.2345, 1., 0.999999, 3.7, 1.0000001, 0.25, 1., 1.5};
+    const size_t nj = xs.size(), n = yams::simd::padded_size(nj);
+    std::vector<double> x(n, 1.), k(n, 3.5), cp(n, 1004.), pt(n, 1e5), vm(n, 1.), vu(n, 1.), out(n), out2(n);
+    for (size_t j = 0; j < nj; j++)
+        x[j] = xs[j], k[j] = 3.5 + 0.1 * j, pt[j] = 1e5 * (1 + 0.3 * j), vm[j] = 30. * j, vu[j] = 100. - 25. * j;
+    auto close = [](double a, double b) { return std::abs(a - b) <= 4e-16 * std::max(1., std::abs(b)); };
+
+    yams::simd::power(nj, x.data(), k.data(), out.data());
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        REQUIRE(close(out[j], std::pow(x[j], k[j])));
+        if (x[j] == 1.)
+            REQUIRE(out[j] == 1.);
+    }
+
+    std::vector<double> tt(n, 1.);
+    for (size_t j = 0; j < nj; j++)
+        tt[j] = 288.15 * (0.8 + x[j]);
+    yams::simd::static_state(nj, tt.data(), pt.data(), vm.data(), vu.data(), cp.data(), k.data(), out.data(), out2.data());
+    for (size_t j = 0; j < nj; j++)
+    {
+        CAPTURE(j);
+        const double ts = tt[j] - (vm[j] * vm[j] + vu[j] * vu[j]) / 2. / cp[j];
+        REQUIRE(close(out[j], ts));
+        REQUIRE(std::abs(out2[j] - pt[j] * std::pow(ts / tt[j], k[j])) <= 1e-14 * pt[j]);
+    }
+    // (no velocity: the static state is the total one, to the last bit)
+    std::vector<double> zero(n, 0.);
+    yams::simd::static_state(nj, tt.data(), pt.data(), zero.data(), zero.data(), cp.data(), k.data(), out.data(), out2.data());
+    for (size_t j = 0; j < nj; j++)
+    {
+        REQUIRE(out[j] == tt[j]);
+        REQUIRE(out2[j] == pt[j]);
+    }
+
+    yams::simd::entropy(nj, tt.data(), pt.data(), cp.data(), 288.15, 101325., 287.04, out.data());
+    for (size_t j = 0; j < nj; j++)
+    {
+        const double s = cp[j] * std::log(tt[j] / 288.15) - 287.04 * std::log(pt[j] / 101325.);
+        REQUIRE(std::abs(out[j] - s) <= 1e-12 * cp[j]);
+    }
+
+    const std::vector<std::array<double, 2>> yx{{0., 0.}, {-0., 0.}, {0., -0.}, {-0., -0.}, {1., 0.}, {-1., 0.}, {0., 1.}, {0., -1.},
+                                                {30., 120.}, {-200., 150.}, {5., -3.}};
+    std::vector<double> y(n, 1.), xx(n, 1.);
+    for (size_t j = 0; j < yx.size(); j++)
+        y[j] = yx[j][0], xx[j] = yx[j][1];
+    yams::simd::atan2(yx.size(), y.data(), xx.data(), out.data());
+    for (size_t j = 0; j < yx.size(); j++)
+    {
+        CAPTURE(j);
+        const double a = std::atan2(y[j], xx[j]);
+        REQUIRE(close(out[j], a));
+        REQUIRE(std::signbit(out[j]) == std::signbit(a));
+    }
+
+    std::vector<double> an(n, 1.);
+    for (size_t j = 0; j < nj; j++)
+        an[j] = -1.5 + 0.3 * j;
+    an[0] = 0.;
+    yams::simd::sincos(nj, an.data(), out.data(), out2.data());
+    for (size_t j = 0; j < nj; j++)
+    {
+        REQUIRE(close(out[j], std::sin(an[j])));
+        REQUIRE(close(out2[j], std::cos(an[j])));
+    }
+    std::vector<double> only(n, 7.);
+    yams::simd::sincos(nj, an.data(), nullptr, only.data());
+    for (size_t j = 0; j < nj; j++)
+        REQUIRE(only[j] == out2[j]);
 }
