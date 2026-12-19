@@ -284,3 +284,82 @@ iterations, the load at 35 to 38; times faster than `Reference`:
   point and evaluation, a logarithm and an exponential for each static
   state, the `atan2` of beta, and in the rows the functions of beta, phi and
   gamma.
+
+## 8. SIMD on the arrays of a station: `SolverKernels::Simd`
+
+`Algebraic`, with the elementary functions it leaves computed on arrays of
+the station's points (`simdkernels.h`) instead of point by point:
+
+- the gas' static state (one `log` and one `exp` per point and evaluation),
+  the power of the isentropic total pressure and the entropy of the total
+  conditions (skipped where there is no work, as in `Algebraic`);
+- the flow angle of the stations outside the rows (`atan2`);
+- the sines and cosines of beta, phi and gamma in the rows.
+
+The points stay an array of structures: the values are copied to the arrays
+and back. The recurrence along the span (`integrate_RK2_vm_sheet`) is not
+touched: a point's K needs the Vm of the point before.
+
+Two CMake options, both off by default:
+
+- `YAMS_SIMD`: the kernels with xsimd, as many doubles at a time as the
+  build's instruction set holds (2: SSE2, NEON). Without it they are scalar
+  loops of the standard library's functions, and nothing is added to the
+  dependencies;
+- `YAMS_SIMD_AVX2` (with the first): everything is built for AVX2 and FMA, 4
+  doubles at a time. Not for a package: an older CPU stops on an illegal
+  instruction. `-ffp-contract=off` goes with it, so that the code outside
+  the kernels rounds as without the option.
+
+### Results
+
+Times faster than `Algebraic` of the same build, one thread, `bench_solver
+--kernels=algebraic,simd --sizes=61x21,241x81 --reps=5`, on a shared machine
+under a load that changed from a run to the next (5 to 38): a few percent
+are within its noise.
+
+| Case | without xsimd | xsimd, SSE2 | xsimd, AVX2 and FMA |
+|---|---|---|---|
+| Rotor 37 | 0.97 | 0.97 to 0.98 | 1.10 to 1.11 |
+| Centrifugal | 0.99 | 0.98 to 0.99 | 1.11 to 1.13 |
+| Propeller | 0.96 | 0.96 to 0.97 | 1.06 |
+
+`Algebraic` itself takes the same time in the three builds (22.1 ms an
+iteration on Rotor 37 at 241 x 81, 21.9 without AVX2): building for AVX2
+alone brings nothing.
+
+- Without xsimd: `Algebraic`'s results to the last bit (0 values differ),
+  and its time or 1 to 4 % more (the copies to the arrays and back are the
+  only work added; their cost was not measured apart).
+- With xsimd: the same iterations as `Algebraic` on the 6 runs of the bench,
+  and Vm within 6e-12 of it (8e-10 on the propeller at 241 x 81 after 100
+  iterations, not converged). `tests/tests_kernels.cpp` holds `Simd` to what
+  it holds `Algebraic`: the same iterations as `Reference` on the 8 cases
+  that do not diverge, within 1.4e-11 (1e-8 required), in the three builds.
+  Its functions are tested against the standard library's: xsimd's `atan2`
+  is not a number at (0, 0), where a station that has no velocity yet is
+  (found by the review); the kernel gives the standard library's value.
+- With SSE2 it is not faster than `Algebraic`: 2 points at a time do not pay
+  for the copies, as the micro-benchmark of section 7 said of the gas' state.
+
+### Why no more
+
+callgrind, Rotor 37 at 61 x 21, the AVX2 build: `Simd` runs 12 % fewer
+instructions than `Algebraic` (952 against 1088 million). `log` and `exp`
+are gone from libm (9.4 % of `Algebraic`'s), half of `atan2` (4.6 to 2.5 %).
+What is left is not in the kernels:
+
+- the B-splines of gbs in the relocation and the walls (`ders_basis_funs`,
+  `basis_funcs`, `find_span`, `build_poles`): 35 % of `Simd`'s instructions;
+- the recurrence along the span: 8 %, sequential by construction, and the
+  `atan2` of the flow angle in its K;
+- the gas' state itself, with its copies: 16 %.
+
+From `Reference`, on one thread, in the AVX2 build (`--kernels=reference,
+algebraic,simd`, the machine loaded): 1.41 to 1.49 with `Algebraic` and 1.52
+to 1.64 with `Simd` on Rotor 37 and the propeller, 1.25 and 1.39 to 1.42 on
+the centrifugal impeller; the same iterations on the 6 runs. The elementary functions were the part
+SIMD could take, and rewriting them in scalar code took most of it first.
+A larger gain from SIMD would need the points as a structure of arrays (no
+copies), and the relocation's interpolation, which is not a loop over
+independent points as it is written.

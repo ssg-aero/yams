@@ -205,6 +205,7 @@ jobs:
             numpy
             pytest
             pytest-timeout
+            xsimd
             ${{ matrix.extra-packages }}
           cache-environment: true
           init-shell: bash
@@ -241,6 +242,8 @@ jobs:
           "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=$CONDA_PREFIX/Library/bin"
           ${{ matrix.cmake-extra }}
 
+      # SolverKernels::Simd is built with xsimd here (SSE2 on Linux, NEON on
+      # macOS) and without on Windows: its scalar loops are tested too.
       - name: Configure (Unix)
         if: runner.os != 'Windows'
         run: >-
@@ -249,6 +252,7 @@ jobs:
           -DBUILD_TESTS=ON
           -DBUILD_PYTHON_BINDING=ON
           -DYAMS_TESTS_PLOT=OFF
+          -DYAMS_SIMD=ON
           -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX
           ${{ matrix.cmake-extra }}
 

@@ -50,6 +50,16 @@ namespace yams
         /// (Reference's is one when gamma / (gamma - 1) is a whole number). A
         /// run that diverges may not do it at the same iteration.
         Algebraic,
+        /// Algebraic, the elementary functions left computed on the arrays of a
+        /// station's points (simdkernels.h): the gas' static state, the powers
+        /// and the entropy of its total one, the flow angle of the stations
+        /// outside the rows, the sines and cosines of beta, phi and gamma in
+        /// the rows. Built with YAMS_SIMD (xsimd), several points at a time,
+        /// with xsimd's functions: the results are Reference's but for the
+        /// rounding, as Algebraic's, and not Algebraic's to the last bit.
+        /// Built without, the same loops with the standard library's
+        /// functions: Algebraic's results, and about its time.
+        Simd,
     };
 
     template <typename T>
