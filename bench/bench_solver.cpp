@@ -10,7 +10,7 @@
 // many times faster their iteration is, and how many values of the case
 // their run ends on are not the first's (0: the same results to the last
 // bit, which "cached" must give the reference: otherwise the bench ends with
-// code 1), and how far the flow and the grid are from the first's ("algebraic"
+// code 1), and how apart the flow and the grid are from the first's ("algebraic"
 // gives the same results but for the rounding).
 //
 // For each case and size (stations x stream lines):
@@ -119,7 +119,7 @@ namespace
         return n;
     }
 
-    /// How far the flow and the grid of `a` are from those of `b`: the largest
+    /// How apart the flow and the grid of `a` are from those of `b`: the largest
     /// relative difference of Vm, of Ps, and of the points' positions over
     /// the largest radius (not a number when a value is not finite)
     struct Deviation
@@ -225,7 +225,7 @@ namespace
         double t_massflow{};      ///< compute_massflow there, s
     };
 
-    /// One run of `pb`, kept in `m` when its iteration is the fastest so far,
+    /// One run of `pb`, kept in `m` when its iteration is the fastest so apart,
     /// with its own count of iterations (on several threads the runs may not
     /// end on the same one); the making of the case, the fastest too.
     void timed_run(Measure &m, const yams::api::Problem &pb, size_t iters)
@@ -499,19 +499,19 @@ int run(int argc, char **argv)
                 // against the first kernels of the list
                 double speedup = 1.;
                 size_t differences_with_first = 0;
-                Deviation far;
+                Deviation apart;
                 long iterations_more = 0;
                 if (first.last)
                 {
                     speedup = first.t_run / std::max<size_t>(first.iterations, 1) / t_it;
                     differences_with_first = (m.iterations != first.iterations) + differences(*m.last, *first.last);
-                    far = deviation(*m.last, *first.last);
+                    apart = deviation(*m.last, *first.last);
                     iterations_more = static_cast<long>(m.iterations) - static_cast<long>(first.iterations);
                     std::printf("  %.2f times faster than %s; %zu values of its results differ\n", speedup, kernels.front().first.c_str(),
                                 differences_with_first);
                     if (differences_with_first > 0)
                         std::printf("    %+ld iterations; largest relative difference: Vm %.1e, Ps %.1e, positions %.1e of the largest radius\n",
-                                    iterations_more, far.vm, far.ps, far.position);
+                                    iterations_more, apart.vm, apart.ps, apart.position);
                     // (Reference and Cached are the same to the last bit)
                     auto exact = [](yams::SolverKernels k) { return k == yams::SolverKernels::Reference || k == yams::SolverKernels::Cached; };
                     if (differences_with_first > 0 && exact(kernel) && exact(kernels.front().second))
@@ -542,8 +542,8 @@ int run(int argc, char **argv)
                     else
                         csv << std::string(phase_names.size() + 4, ',');
                     if (first.last && &kernel != &kernels.front().second)
-                        csv << ',' << speedup << ',' << differences_with_first << ',' << iterations_more << ',' << far.vm << ','
-                            << far.ps << ',' << far.position;
+                        csv << ',' << speedup << ',' << differences_with_first << ',' << iterations_more << ',' << apart.vm << ','
+                            << apart.ps << ',' << apart.position;
                     else
                         csv << ",,,,,,";
                     csv << '\n';

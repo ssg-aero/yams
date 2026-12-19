@@ -158,6 +158,7 @@ jobs:
             numpy
             pytest
             pytest-timeout
+            fast_float
             ${{ matrix.extra-packages }}
           cache-environment: true
           init-shell: none
@@ -205,6 +206,7 @@ jobs:
             numpy
             pytest
             pytest-timeout
+            fast_float
             xsimd
             ${{ matrix.extra-packages }}
           cache-environment: true
