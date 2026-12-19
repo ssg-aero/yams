@@ -10,7 +10,7 @@
 // many times faster their iteration is, and how many values of the case
 // their run ends on are not the first's (0: the same results to the last
 // bit, which "cached" must give the reference: otherwise the bench ends with
-// code 1), and how apart the flow and the grid are from the first's ("algebraic"
+// code 1), and how far the flow and the grid are from the first's ("algebraic"
 // gives the same results but for the rounding).
 //
 // For each case and size (stations x stream lines):
@@ -119,7 +119,7 @@ namespace
         return n;
     }
 
-    /// How apart the flow and the grid of `a` are from those of `b`: the largest
+    /// How far the flow and the grid of `a` are from those of `b`: the largest
     /// relative difference of Vm, of Ps, and of the points' positions over
     /// the largest radius (not a number when a value is not finite)
     struct Deviation
@@ -225,7 +225,7 @@ namespace
         double t_massflow{};      ///< compute_massflow there, s
     };
 
-    /// One run of `pb`, kept in `m` when its iteration is the fastest so apart,
+    /// One run of `pb`, kept in `m` when its iteration is the fastest so far,
     /// with its own count of iterations (on several threads the runs may not
     /// end on the same one); the making of the case, the fastest too.
     void timed_run(Measure &m, const yams::api::Problem &pb, size_t iters)
