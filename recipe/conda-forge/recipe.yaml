@@ -16,7 +16,7 @@ package:
 source:
   # yams tags have no "v" prefix (0.1.5, 0.2.0, ...)
   url: https://github.com/ssg-aero/yams/archive/refs/tags/${{ version }}.tar.gz
-  sha256: 0000000000000000000000000000000000000000000000000000000000000000
+  sha256: dba6e5a6f5d9f29d33cf10835fcb4f0c74db2c84b3495fd2431de5fd70d2e934
 
 build:
   number: 0
