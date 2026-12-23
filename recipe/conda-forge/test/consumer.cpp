@@ -26,6 +26,7 @@ try
         .metal_angle = [deg](double m, double) { return ((1 - m) * -50. + m * -20.) * deg; },
     });
     pb.inlet.vm_mean = 30.;
+    pb.inlet.blockage = 0.02;  // since 0.2.2
     pb.options.n_stations = 21;
 
     const auto res = yams::api::solve(pb);
