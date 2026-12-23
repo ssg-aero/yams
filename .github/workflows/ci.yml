@@ -146,6 +146,7 @@ jobs:
             ninja
             pybind11
             vtk
+            fast_float<9
             gbs>=0.7
             libiges
             eigen>=3.3.9
@@ -193,6 +194,7 @@ jobs:
             ninja
             pybind11
             vtk
+            fast_float<9
             gbs>=0.7
             libiges
             eigen>=3.3.9

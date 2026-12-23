@@ -149,7 +149,7 @@ typedef struct yams_loss_input
     double gamma;      ///< ratio of the gas' specific heats
     double r_gas;      ///< the gas' constant, J/kg/K
     double viscosity;  ///< dynamic viscosity, Pa s (0 when not known)
-    double mass_flow;  ///< through the whole row, kg/s
+    double mass_flow;  ///< through the whole row, kg/s (with a blockage, through the share of the stations' area that flows: the widths and areas given here are the whole ones)
     /// The leading edge at the walls: radius, meridional velocity, relative
     /// tangential velocity and metal angle on the hub and on the shroud
     double hub_r1, hub_vm1, hub_wu1, hub_k1;

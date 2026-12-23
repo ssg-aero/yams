@@ -43,7 +43,7 @@ namespace yams::api
     {
         double z{}, r{};  ///< position, m
         double m{};       ///< meridional arc length from the meridional inlet, m
-        double b{};       ///< tube thickness normal to the mean stream line, m
+        double b{};       ///< tube thickness normal to the mean stream line, m: the share that flows (less the station's blockage)
         double phi{};     ///< mean stream line slope, atan2(dr, dz), rad
         double Vm{}, Vu{}; ///< absolute velocity components, m/s
         double Pt{}, Tt{}, Ps{}, Ts{}, rho{};
@@ -153,7 +153,7 @@ namespace yams::api
             p_up.push_back(at_q(i, q_up));
             u.push_back(gp.m);
             if (i == 0)
-                tube.mass_flow = q_up - q_low;
+                tube.mass_flow = (q_up - q_low) * (1. - yams::station_blockage(*res.solver_case.gi, 0)); // (q counts the whole area)
 
             StreamTubeStation st;
             st.z = gp.x;
@@ -194,7 +194,7 @@ namespace yams::api
             st.phi = std::atan2(d[1], d[0]);
             const auto n = std::hypot(d[0], d[1]);
             const std::array<double, 2> w{p_up[i][0] - p_low[i][0], p_up[i][1] - p_low[i][1]};
-            st.b = std::abs(w[0] * d[1] - w[1] * d[0]) / n;
+            st.b = std::abs(w[0] * d[1] - w[1] * d[0]) / n * (1. - yams::station_blockage(*res.solver_case.gi, int(i)));
         }
 
         for (size_t k = 0; k < pb.rows.size() && k < res.rows.size(); k++)

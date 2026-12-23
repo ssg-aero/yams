@@ -73,6 +73,10 @@ namespace yams
         /// 50 and 35 m/s). Sized by curvature_solver; left empty, not filled.
         std::vector<unsigned char> vm_floor;
         std::function<T(T)> KD = [](T m_rel){return T{};};
+        /// The blockage of each station: the share of its area that carries no
+        /// flow (the mass flow it carries is that of its points less that share).
+        /// One value per station, and then KD is not read; empty: KD.
+        std::vector<T> blockage;
         /// The least cos(phi + gamma) the flow may cross a station at, checked at
         /// every iteration once the stream lines have moved (SolverDivergence under
         /// it; at 0, only a flow along or back across a station is stopped)

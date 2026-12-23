@@ -203,7 +203,7 @@ namespace yams::api
         std::optional<Slip> slip;  ///< none: the flow leaves at the metal angle
         /// Splitter blades (an equivalent blade: the same camber, between the full
         /// blades): they count in the slip model's blade count (effective_blade_count,
-        /// with splitter_length), and nowhere else (no blockage is modelled)
+        /// with splitter_length), and nowhere else (their thickness takes no area)
         size_t splitter_count{};
         /// The edges by their feet on the walls (or a shape), when their traces are
         /// not given: the leading edge's station is le's, the trailing edge's te's
@@ -220,6 +220,18 @@ namespace yams::api
         /// metal angle (Result::metal_angles).
         std::optional<Design> design;
         std::optional<Loss> loss;  ///< none: no loss in the row
+        /// The blockage at the row's leading and trailing edges: the share of the
+        /// station's area that carries no flow (the end walls' boundary layers,
+        /// the wakes), in [0, 1[. The stations carry the mass flow through the
+        /// rest: the meridional velocity is that of the flowing area. Given, not
+        /// computed: yams has no model of it. An edge without a value is not a
+        /// place where the blockage is given: a station's blockage is linear, in
+        /// the meridional length of the middle stream line of the grid before the
+        /// calculation, between the two places around it where it is given
+        /// (Inlet::blockage, always given, and the edges with a value), and that
+        /// of the last place behind it. With the inlet's alone: that one everywhere.
+        std::optional<double> blockage_le;
+        std::optional<double> blockage_te;
     };
 
     /// The blade count of a row for its slip model (yams_slip_input::z_effective):
@@ -335,6 +347,10 @@ namespace yams::api
         std::function<double(double)> Tt = [](double) { return 288.15; };
         std::function<double(double)> Pt = [](double) { return 1.01325e5; };
         std::function<double(double)> Vu = [](double) { return 0.; };
+        /// The blockage of the inlet station (BladeRow::blockage_le), in [0, 1[.
+        /// The mass flow from vm_mean is then that of the flowing area:
+        /// 1 - blockage of the station's.
+        double blockage{0.};
     };
 
     /// Perfect gas: R, cp (gamma follows) and the entropy origin, shared with the
@@ -1954,6 +1970,45 @@ namespace yams::api
             stations.push_back({size_t(b.i1), size_t(b.i2)});
         }
         auto sc = make_solver_case<double>(std::move(g), blades);
+        // The stations' blockage: linear along the middle stream line between the
+        // inlet and the rows' edges, where it is given
+        {
+            auto share = [](double b, const std::string &where)
+            {
+                if (!(b >= 0. && b < 1.))
+                    throw std::invalid_argument(std::format("yams: the blockage {} must be in [0, 1[.", where));
+                return b;
+            };
+            std::vector<std::pair<size_t, double>> given{{0, share(pb.inlet.blockage, "of the inlet")}};
+            bool any = pb.inlet.blockage > 0.;
+            for (size_t r = 0; r < pb.rows.size(); r++)
+            {
+                const auto &row = pb.rows[r];
+                const std::string name = row.name.empty() ? std::format("row {}", r) : std::format("row '{}'", row.name);
+                if (row.blockage_le)
+                    given.emplace_back(stations[r].i_le, share(*row.blockage_le, "at the leading edge of " + name));
+                if (row.blockage_te)
+                    given.emplace_back(stations[r].i_te, share(*row.blockage_te, "at the trailing edge of " + name));
+                any = any || row.blockage_le.value_or(0.) > 0. || row.blockage_te.value_or(0.) > 0.;
+            }
+            if (any)
+            {
+                const auto &gs = *sc.gi->g;
+                const size_t ni = gs.nRows(), jm = gs.nCols() / 2;
+                std::vector<double> m(ni, 0.);
+                for (size_t i = 1; i < ni; i++)
+                    m[i] = m[i - 1] + std::hypot(gs(i, jm).x - gs(i - 1, jm).x, gs(i, jm).y - gs(i - 1, jm).y);
+                given.emplace_back(ni - 1, given.back().second);
+                sc.gi->blockage.assign(ni, 0.);
+                for (size_t k = 1; k < given.size(); k++)
+                {
+                    const auto [i0, b0] = given[k - 1];
+                    const auto [i1, b1] = given[k];
+                    for (size_t i = i0; i <= i1 && i < ni; i++)
+                        sc.gi->blockage[i] = i1 > i0 && m[i1] > m[i0] ? b0 + (b1 - b0) * (m[i] - m[i0]) / (m[i1] - m[i0]) : b1;
+                }
+            }
+        }
         // The flow crosses every station, on the same side
         if (!(opt.min_crossing_cos > 0. && opt.min_crossing_cos < 1.))
             throw std::invalid_argument("yams: min_crossing_cos must be in ]0, 1[");
