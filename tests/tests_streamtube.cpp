@@ -388,3 +388,34 @@ TEST_CASE("streamtube.b2b_centrifugal")
     CHECK(k.outlet_offset < 0.);
     CHECK(k.outlet_offset > -5. * deg);
 }
+
+TEST_CASE("streamtube.blockage")
+{
+    // With a blockage the tubes share the mass flow that flows, through the share
+    // of their thickness that flows: rho Vm 2 pi r b cos(...) of a tube is its
+    // mass flow at every station
+    auto pb = rotor37_part_speed();
+    const auto free = yams::api::solve(pb);
+    REQUIRE(free.status == yams::api::Status::Converged);
+    pb.inlet.mass_flow = free.solver_case.inlet.Mf;
+    pb.inlet.blockage = 0.02;
+    pb.rows[0].blockage_te = 0.06;
+    const auto res = yams::api::solve(pb);
+    REQUIRE(res.status == yams::api::Status::Converged);
+    const auto &g = *res.solver_case.gi->g;
+    const size_t n_sl = g.nCols(), j = n_sl / 2;
+    double flow = 0.;
+    for (size_t k = 0; k < n_sl; k++)
+        flow += yams::api::stream_tube(pb, res, k).mass_flow;
+    CHECK(flow == doctest::Approx(res.solver_case.inlet.Mf).epsilon(1e-3));
+    const auto tube = yams::api::stream_tube(pb, res, j), tube_free = yams::api::stream_tube(pb, free, j);
+    CHECK(tube.mass_flow == doctest::Approx(tube_free.mass_flow).epsilon(2e-3));
+    const size_t last = tube.stations.size() - 1;
+    CHECK(tube.stations[last].b / tube_free.stations[last].b < 0.97);
+    for (size_t i : {size_t(0), last})
+    {
+        const auto &st = tube.stations[i];
+        const double carried = st.rho * st.Vm * 2. * std::numbers::pi * st.r * st.b;
+        CHECK(carried == doctest::Approx(tube.mass_flow).epsilon(0.02));
+    }
+}

@@ -2673,3 +2673,115 @@ TEST_CASE("meridionalapi.sharp_elbow_normal_stations")
         CHECK(m.find("an edge") == std::string::npos);
     }
 }
+
+TEST_CASE("meridionalapi.blockage")
+{
+    // A blockage is the share of a station's area that carries no flow: the same
+    // everywhere, the flow is that of the mass flow over the share left
+    auto pb = annulus_rotor();
+    pb.inlet.vm_mean = 1.; // not used
+    pb.inlet.mass_flow = 60.;
+    const double b = 0.05;
+    auto more = pb;
+    more.inlet.mass_flow = 60. / (1. - b);
+    const auto open = yams::api::solve(more);
+    REQUIRE(open.status == yams::api::Status::Converged);
+    CHECK(open.solver_case.gi->blockage.empty());
+
+    pb.inlet.blockage = b; // (the inlet's alone: everywhere)
+    const auto blocked = yams::api::solve(pb);
+    REQUIRE(blocked.status == yams::api::Status::Converged);
+    CHECK(blocked.solver_case.inlet.Mf == 60.);
+    CHECK(blocked.mass_flow_error < 1e-3);
+    const auto &g = *open.solver_case.gi->g, &h = *blocked.solver_case.gi->g;
+    REQUIRE(g.nRows() == h.nRows());
+    REQUIRE(blocked.solver_case.gi->blockage.size() == h.nRows());
+    for (size_t i = 0; i < g.nRows(); i++)
+    {
+        CHECK(blocked.solver_case.gi->blockage[i] == b);
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            CHECK(h(i, j).Vm == doctest::Approx(g(i, j).Vm).epsilon(1e-3));
+            CHECK(h(i, j).Pt == doctest::Approx(g(i, j).Pt).epsilon(1e-4));
+            CHECK(h(i, j).y == doctest::Approx(g(i, j).y).epsilon(1e-4));
+        }
+    }
+
+    // Given at the inlet and at the row's edges: linear along the channel in
+    // between, the trailing edge's behind the row
+    pb.inlet.blockage = 0.;
+    pb.rows[0].blockage_le = 0.02, pb.rows[0].blockage_te = 0.06;
+    const auto grown = yams::api::solve(pb);
+    REQUIRE(grown.status == yams::api::Status::Converged);
+    const auto &kd = grown.solver_case.gi->blockage;
+    const size_t i_le = grown.rows[0].i_le, i_te = grown.rows[0].i_te, ni = kd.size();
+    REQUIRE(i_le > 1);
+    REQUIRE(i_te > i_le + 1);
+    CHECK(kd[0] == 0.);
+    CHECK(kd[i_le] == doctest::Approx(0.02));
+    CHECK(kd[i_te] == doctest::Approx(0.06));
+    CHECK(kd[ni - 1] == doctest::Approx(0.06));
+    CHECK(kd[i_le / 2] == doctest::Approx(0.02 * double(i_le / 2) / double(i_le)).epsilon(1e-6)); // (even stations in a block)
+    for (size_t i = 1; i < ni; i++)
+        CHECK(kd[i] >= kd[i - 1]);
+    // the stream lines share the mass flow evenly at every station, whatever its blockage
+    {
+        const auto &f = *grown.solver_case.gi->g;
+        const size_t nj = f.nCols();
+        for (size_t i = 0; i < ni; i++)
+            for (size_t j = 1; j + 1 < nj; j++)
+                CHECK(f(i, j).q / f(i, nj - 1).q == doctest::Approx(double(j) / double(nj - 1)).epsilon(2e-3));
+        CHECK(grown.mass_flow_error < 1e-3);
+    }
+    // an edge without a value is not a place where it is given
+    {
+        auto te_only = pb;
+        te_only.rows[0].blockage_le.reset();
+        const auto r = yams::api::solve(te_only);
+        const auto &k2 = r.solver_case.gi->blockage;
+        REQUIRE(k2.size() == ni);
+        CHECK(k2[i_te] == doctest::Approx(0.06));
+        CHECK(k2[i_le] > 0.021); // on the line from the inlet to the trailing edge
+        CHECK(k2[i_le] < 0.06);
+    }
+    // the mean meridional velocity rises with it: behind the row, by 1 / (1 - 0.06)
+    {
+        const auto &f = *grown.solver_case.gi->g;
+        auto mean_flux = [](const auto &grid, size_t i)
+        {
+            double q = 0.;
+            for (size_t j = 0; j < grid.nCols(); j++)
+                q += grid(i, j).rho * grid(i, j).Vm;
+            return q / double(grid.nCols());
+        };
+        pb.rows[0].blockage_le.reset(), pb.rows[0].blockage_te.reset();
+        const auto none = yams::api::solve(pb);
+        REQUIRE(none.status == yams::api::Status::Converged);
+        const auto &n = *none.solver_case.gi->g;
+        CHECK(mean_flux(f, ni - 1) / mean_flux(n, ni - 1) == doctest::Approx(1. / 0.94).epsilon(5e-3));
+        CHECK(mean_flux(f, 0) / mean_flux(n, 0) == doctest::Approx(1.).epsilon(5e-3));
+    }
+
+    // the mass flow of a mean meridional velocity is the flowing area's
+    {
+        auto by_vm = annulus_rotor();
+        const auto free = yams::api::solve(by_vm);
+        by_vm.inlet.blockage = 0.1;
+        const auto narrowed = yams::api::solve(by_vm);
+        CHECK(narrowed.solver_case.inlet.Mf == doctest::Approx(0.9 * free.solver_case.inlet.Mf).epsilon(1e-9));
+    }
+
+    // a share, in [0, 1[
+    for (double bad : {-0.01, 1., 1.5, std::numeric_limits<double>::quiet_NaN()})
+    {
+        auto wrong = annulus_rotor();
+        wrong.inlet.blockage = bad;
+        CHECK_THROWS_AS(yams::api::solve(wrong), std::invalid_argument);
+        wrong = annulus_rotor();
+        wrong.rows[0].blockage_le = bad;
+        CHECK_THROWS_WITH_AS(yams::api::solve(wrong), "yams: the blockage at the leading edge of row 'R1' must be in [0, 1[.", std::invalid_argument);
+        wrong = annulus_rotor();
+        wrong.rows[0].blockage_te = bad;
+        CHECK_THROWS_AS(yams::api::solve(wrong), std::invalid_argument);
+    }
+}

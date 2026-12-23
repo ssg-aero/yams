@@ -183,14 +183,26 @@ namespace yams
             });
     }
 
+    /// The blockage of station i: the share of its area that carries no flow
+    /// (GridInfo::blockage, or KD at the station's place along the middle stream line)
+    template <typename T>
+    auto station_blockage(const GridInfo<T> &gi, int i) -> T
+    {
+        if (!gi.blockage.empty())
+            return gi.blockage[i];
+        const auto &g = *gi.g;
+        size_t j_mean_line = std::round(g.nCols() / 2.);
+        return gi.KD(g(i, j_mean_line).m / g(g.nRows() - 1, j_mean_line).m);
+    }
+
     /// The mass flow through station i of a state of its points, point(j) giving
-    /// that of point j (Vm, rho, ...; the grid's geometry), the blockage KD applied
+    /// that of point j (Vm, rho, ...; the grid's geometry), the station's blockage
+    /// applied (GridInfo::blockage, or KD)
     template <typename T, typename Point>
     auto compute_massflow(const GridInfo<T> &gi, int i, Point &&point)
     {
         const auto &g = *gi.g;
         auto nj = g.nCols();
-        auto ni = g.nRows();
         auto mf = 0.;
         for (auto j = 1; j < nj; j++)
         {
@@ -198,9 +210,7 @@ namespace yams
             const auto &gpp= point(j - 1);
             mf += (f_mf(gp) + f_mf(gpp)) * (gp.l - gpp.l) * 0.5;
         }
-        size_t j_mean_line = std::round(nj / 2.);
-        auto m_rel = g(i, j_mean_line).m / g(ni-1, j_mean_line).m;
-        return mf * (1. - gi.KD(m_rel));
+        return mf * (1. - station_blockage(gi, i));
     }
 
     /// The mass flow through station i of the grid
@@ -1032,10 +1042,12 @@ namespace yams
         auto tol_f = std::min(gi.tol_newtow_mf_f, tol_u * solver_case.inlet.Mf);
 
         auto count = nj-1;
+        const T blockage_0 = station_blockage(gi, 0), blockage_ref = (T{1} - station_blockage(gi, i_ref)) / (T{1} - blockage_0);
         auto [u1, u2] = f_Q.bounds();
         for (auto j = 1; j < count; j++)
         {
-            auto q  = solver_case.mf_uniform ? (solver_case.inlet.Mf * j) / count : g(i_ref, j).q;
+            // (q is scaled to the first station's, the mass flow over the share of its area that flows)
+            auto q  = solver_case.mf_uniform ? (solver_case.inlet.Mf / (T{1} - blockage_0) * j) / count : g(i_ref, j).q * blockage_ref;
             auto [l, delta, count] = newton_solve<T>(f_Q, q, u[j], u1, u2, tol_f, tol_u);
             
             auto X = fixed_shape ? solver_case.station_curves[i].value(l) : f_X.value(l);
