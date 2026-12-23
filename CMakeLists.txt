@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.17.0)
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-project(yams VERSION 0.2.1 LANGUAGES CXX)
+project(yams VERSION 0.2.2 LANGUAGES CXX)
 
 #
 # c++ conf

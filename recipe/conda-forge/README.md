@@ -17,11 +17,11 @@ other name: the Python module is `pyams.yams` and the CMake package `yams`.
 ## Release
 
 1. Tag the release on `master` (annotated, no `v`):
-   `git tag -a 0.2.1 -m "yams 0.2.1" && git push origin 0.2.1`.
+   `git tag -a 0.2.2 -m "yams 0.2.2" && git push origin 0.2.2`.
 2. The sha256 of the GitHub archive, for the recipe:
 
    ```bash
-   curl -sL https://github.com/ssg-aero/yams/archive/refs/tags/0.2.1.tar.gz | sha256sum
+   curl -sL https://github.com/ssg-aero/yams/archive/refs/tags/0.2.2.tar.gz | sha256sum
    ```
 
 3. Before the feedstock exists: in a fork of `conda-forge/staged-recipes`,
@@ -43,7 +43,8 @@ target_link_libraries(app PRIVATE yams::api)  # #include <meridionalapi.h>
 
 The installed headers are `meridionalapi.h`, `streamtube.h` (the stream tubes
 of a result and the blade-to-blade case along one; since 0.2.1) and the ones
-they include, no others. `yams::api` links neither VTK nor gbs-render, so none of the MSVC
+they include, no others. A given blockage (`Inlet::blockage`,
+`BladeRow::blockage_le`, `blockage_te`) is there since 0.2.2. `yams::api` links neither VTK nor gbs-render, so none of the MSVC
 options of the VTK targets (`cmake/MsvcImportedOptions.cmake`) reaches an
 application built with clang++ on Windows. gbs' CMake package still looks for
 its own dependencies by their CMake packages: besides `yams-turbo`, the
