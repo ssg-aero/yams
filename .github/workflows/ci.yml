@@ -300,8 +300,8 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'macOS' }}
         run: |
           export DYLD_LIBRARY_PATH="$CONDA_PREFIX/lib:$DYLD_LIBRARY_PATH"
-          cmake -B build-plain -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_PYTHON_BINDING=OFF -DYAMS_TESTS_PLOT=OFF
-          cmake --build build-plain --target tests_kernels
+          cmake -B build-plain -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_PYTHON_BINDING=OFF -DYAMS_TESTS_PLOT=OFF -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX ${{ matrix.cmake-extra }}
+          cmake --build build-plain --target tests_kernels --parallel
           cd build-plain/tests && YAMS_BLADE_MODELS= ./tests_kernels
 
       # ------------------------------------------------------------

@@ -156,8 +156,10 @@ inline namespace YAMS_SIMD_ABI
 #else
         // (two loops: in one, clang on macOS takes both from __sincos_stret,
         // whose sine is not always std::sin's to the last bit (1 ulp, 4 in a
-        // thousand), and Algebraic, which calls sin and cos, is no longer
-        // what this gives)
+        // thousand), where Algebraic's loop, as clang compiles it today, calls
+        // sin and cos. Nothing here ensures that a compiler does the same in
+        // both: kernels.simd_without_xsimd_is_algebraic checks it, on macOS
+        // too in the CI)
         if (s)
             for (std::size_t j = 0; j < n; j++)
                 s[j] = std::sin(a[j]);

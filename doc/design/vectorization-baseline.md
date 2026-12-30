@@ -386,8 +386,8 @@ one thread, shared runners (run of PR #50):
 | | | Propeller | 1.22 | 1.50 | 1.42 |
 
 The macOS runner's figures (0.95 for `Cached` on the centrifugal impeller,
-1.38 for `Simd` against 1.25 for `Algebraic` on the propeller) were noise:
-the measurement below does not find them.
+1.38 for `Simd` against 1.25 for `Algebraic` on the propeller) are left out:
+they are not reproduced on another Mac (below).
 
 ### A Mac, arm64 and NEON
 
@@ -399,17 +399,20 @@ to `Algebraic` by 0.017.
 
 | Case | `Cached` | `Algebraic` | `Simd` | `Simd` on `Algebraic` |
 |---|---|---|---|---|
-| Rotor 37 | 1.18 to 1.23 | 1.30 to 1.39 | 1.29 to 1.38 | 0.986 to 1.003 |
-| Centrifugal | 0.99 to 1.01 | 1.10 to 1.13 | 1.11 to 1.14 | 1.002 to 1.008 |
+| Rotor 37 | 1.18 to 1.23 | 1.29 to 1.39 | 1.29 to 1.38 | 0.986 to 1.003 |
+| Centrifugal | 0.99 to 1.01 | 1.10 to 1.13 | 1.11 to 1.13 | 1.002 to 1.008 |
 | Propeller | 1.20 to 1.22 | 1.32 to 1.37 | 1.30 to 1.35 | 0.986 to 0.991 |
 
-- The same iterations as `Reference` on the 18 runs, `Cached` to the last
-  bit, Vm within 4e-11 (1e-9 on the propeller at 241 x 81, not converged).
+- After the bench's 100 iterations (no run converged in them): `Cached` is
+  `Reference` to the last bit, and Vm is within 4e-11 of `Reference`'s
+  (1.1e-9 on the propeller at 241 x 81).
 - NEON brings nothing, as SSE2: `Simd` is within 1.5 % of `Algebraic`.
-- The gains are smaller than on x86-64 (1.3 to 1.4 for `Algebraic`, against
-  1.4 to 1.5 on the EPYC and 1.5 to 1.65 on the CI's x86-64 runners), and
-  `Cached` brings nothing on the centrifugal impeller. Why was not measured.
-- With `Simd` the relocation is 42 to 60 % of the iteration there (32 to 46
+- The gains are smaller than on x86-64. `Algebraic` on Rotor 37 and the
+  propeller: 1.3 to 1.4, against 1.4 to 1.5 on the EPYC and 1.5 to 1.65 on
+  the CI's x86-64 runners; on the centrifugal impeller: 1.10 to 1.13,
+  against 1.3 and 1.29 to 1.45. `Cached` brings nothing on the centrifugal
+  impeller. Why was not measured.
+- With `Simd` the relocation is 41 to 60 % of the iteration there (32 to 46
   % with `Reference`): the part no kernels option touches.
 - No measurement without xsimd on this machine.
 
@@ -422,4 +425,6 @@ where `Algebraic` calls `sin` and `cos`. The two are now two loops. The
 CI did not see it: macOS is built with xsimd there, where the test has
 nothing to compare; it now builds the kernels' tests without xsimd too.
 The equality rests on the compiler calling the same functions in both
-paths: it is what the test checks, not something the code can ensure.
+paths: it is what the test checks, not something the code can ensure
+(`Algebraic`'s own loop has the sine and the cosine of beta side by side,
+and a compiler that merged them there would break it the other way).
