@@ -7,7 +7,9 @@
 // translation unit is compiled for holds doubles (2 with SSE2, the baseline
 // of x86-64, or NEON; 4 with AVX2: -DYAMS_SIMD_AVX2=ON). Without it they are
 // the scalar loops of SolverKernels::Algebraic, with the standard library's
-// functions: the same results as Algebraic, to the last bit.
+// functions: the same results as Algebraic, to the last bit, as long as the
+// compiler calls the same functions in both (tests/tests_kernels.cpp checks
+// it; see sincos).
 //
 // The arrays are read and written whole batches at a time: their size must be
 // padded_size(n), the values past n being any the functions take (1 is fine)
@@ -152,13 +154,18 @@ inline namespace YAMS_SIMD_ABI
                 cs.store_unaligned(c + j);
         }
 #else
-        for (std::size_t j = 0; j < n; j++)
-        {
-            if (s)
+        // (two loops: in one, clang on macOS takes both from __sincos_stret,
+        // whose sine is not always std::sin's to the last bit (1 ulp, 4 in a
+        // thousand), where Algebraic's loop, as clang compiles it today, calls
+        // sin and cos. Nothing here ensures that a compiler does the same in
+        // both: kernels.simd_without_xsimd_is_algebraic checks it, on macOS
+        // too in the CI)
+        if (s)
+            for (std::size_t j = 0; j < n; j++)
                 s[j] = std::sin(a[j]);
-            if (c)
+        if (c)
+            for (std::size_t j = 0; j < n; j++)
                 c[j] = std::cos(a[j]);
-        }
 #endif
     }
 }

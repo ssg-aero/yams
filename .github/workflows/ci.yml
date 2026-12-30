@@ -292,6 +292,18 @@ jobs:
           export DYLD_LIBRARY_PATH="$CONDA_PREFIX/lib:$DYLD_LIBRARY_PATH"
           ctest --test-dir build --output-on-failure -C Release
 
+      # SolverKernels::Simd without xsimd is Algebraic to the last bit: it
+      # was not on macOS (a sine taken from __sincos_stret), and the build
+      # above, with xsimd, has nothing to compare. The kernels' tests alone,
+      # built without.
+      - name: Test the kernels without xsimd (macOS)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && runner.os == 'macOS' }}
+        run: |
+          export DYLD_LIBRARY_PATH="$CONDA_PREFIX/lib:$DYLD_LIBRARY_PATH"
+          cmake -B build-plain -S . -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON -DBUILD_PYTHON_BINDING=OFF -DYAMS_TESTS_PLOT=OFF -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX ${{ matrix.cmake-extra }}
+          cmake --build build-plain --target tests_kernels --parallel
+          cd build-plain/tests && YAMS_BLADE_MODELS= ./tests_kernels
+
       # ------------------------------------------------------------
       # The solver's kernels on this platform (bench/bench_solver.cpp): how
       # many times faster than Reference, one thread. For information: a
