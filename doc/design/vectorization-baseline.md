@@ -328,7 +328,8 @@ are within its noise.
 iteration on Rotor 37 at 241 x 81, 21.9 without AVX2): building for AVX2
 alone brings nothing.
 
-- Without xsimd: `Algebraic`'s results to the last bit (0 values differ),
+- Without xsimd: `Algebraic`'s results to the last bit (0 values differ; on
+  macOS since the fix of section 9),
   and its time or 1 to 4 % more (the copies to the arrays and back are the
   only work added; their cost was not measured apart).
 - With xsimd: the same iterations as `Algebraic` on the 6 runs of the bench,
@@ -363,3 +364,62 @@ SIMD could take, and rewriting them in scalar code took most of it first.
 A larger gain from SIMD would need the points as a structure of arrays (no
 copies), and the relocation's interpolation, which is not a loop over
 independent points as it is written.
+
+## 9. On other platforms
+
+### The CI's runners
+
+`bench_solver --kernels=reference,cached,algebraic,simd --sizes=121x41
+--reps=3` runs in the CI, for information. Times faster than `Reference`,
+one thread, shared runners (run of PR #50):
+
+| Platform | `Simd` kernels | Case | `Cached` | `Algebraic` | `Simd` |
+|---|---|---|---|---|---|
+| Linux | xsimd, SSE2 | Rotor 37 | 1.34 | 1.60 | 1.54 |
+| | | Centrifugal | 1.22 | 1.41 | 1.37 |
+| | | Propeller | 1.28 | 1.55 | 1.48 |
+| Windows, clang | scalar | Rotor 37 | 1.35 | 1.65 | 1.60 |
+| | | Centrifugal | 1.25 | 1.45 | 1.48 |
+| | | Propeller | 1.34 | 1.65 | 1.59 |
+| Windows, MSVC | scalar | Rotor 37 | 1.24 | 1.49 | 1.47 |
+| | | Centrifugal | 1.13 | 1.29 | 1.30 |
+| | | Propeller | 1.22 | 1.50 | 1.42 |
+
+The macOS runner's figures (0.95 for `Cached` on the centrifugal impeller,
+1.38 for `Simd` against 1.25 for `Algebraic` on the propeller) were noise:
+the measurement below does not find them.
+
+### A Mac, arm64 and NEON
+
+MacBook Pro, Apple M5 Max, macOS 27.3, conda-forge clang 23.1.7, xsimd
+14.3.0 (NEON, 2 doubles at a time), commit 3c08ecf. One thread, the machine
+quiet (load 1.6 to 3.3), `--sizes=61x21,121x41,241x81 --reps=7`, two runs:
+the gains differ by 0.03 at most from one to the other, the ratio of `Simd`
+to `Algebraic` by 0.017.
+
+| Case | `Cached` | `Algebraic` | `Simd` | `Simd` on `Algebraic` |
+|---|---|---|---|---|
+| Rotor 37 | 1.18 to 1.23 | 1.30 to 1.39 | 1.29 to 1.38 | 0.986 to 1.003 |
+| Centrifugal | 0.99 to 1.01 | 1.10 to 1.13 | 1.11 to 1.14 | 1.002 to 1.008 |
+| Propeller | 1.20 to 1.22 | 1.32 to 1.37 | 1.30 to 1.35 | 0.986 to 0.991 |
+
+- The same iterations as `Reference` on the 18 runs, `Cached` to the last
+  bit, Vm within 4e-11 (1e-9 on the propeller at 241 x 81, not converged).
+- NEON brings nothing, as SSE2: `Simd` is within 1.5 % of `Algebraic`.
+- The gains are smaller than on x86-64 (1.3 to 1.4 for `Algebraic`, against
+  1.4 to 1.5 on the EPYC and 1.5 to 1.65 on the CI's x86-64 runners), and
+  `Cached` brings nothing on the centrifugal impeller. Why was not measured.
+- With `Simd` the relocation is 42 to 60 % of the iteration there (32 to 46
+  % with `Reference`): the part no kernels option touches.
+- No measurement without xsimd on this machine.
+
+That machine found a defect: without xsimd, `Simd` was not `Algebraic` to
+the last bit there (all the points of Rotor 37, 5e-14 on Vm at convergence,
+the same iterations). In the scalar loop of `simd::sincos`, clang took the
+sine and the cosine of an angle from one call to `__sincos_stret`, whose
+sine is not `sin`'s 4 times in a thousand (1 ulp; its cosine is `cos`'s),
+where `Algebraic` calls `sin` and `cos`. The two are now two loops. The
+CI did not see it: macOS is built with xsimd there, where the test has
+nothing to compare; it now builds the kernels' tests without xsimd too.
+The equality rests on the compiler calling the same functions in both
+paths: it is what the test checks, not something the code can ensure.

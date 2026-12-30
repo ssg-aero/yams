@@ -279,7 +279,9 @@ TEST_CASE("kernels.simd_without_xsimd_is_algebraic")
     // Built without YAMS_SIMD the kernels of simdkernels.h are scalar loops of
     // the standard library's functions, in Algebraic's order: the same results
     // to the last bit. (With xsimd the functions are its own: the test above;
-    // this one then has nothing to compare. The CI builds without on Windows.)
+    // this one then has nothing to compare. The CI builds without on Windows,
+    // and this test alone on macOS, where it failed: a sine and a cosine in one
+    // loop were taken from __sincos_stret, whose sine is not always sin's.)
     MESSAGE("simd kernels: " << std::string(yams::simd::arch()) << ", " << yams::simd::width << " at a time");
     if (yams::simd::width != 1)
         return;
