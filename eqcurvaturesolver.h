@@ -168,6 +168,22 @@ namespace yams
         return G(gp) * Vm * Vm + J(g, g_metrics, i, j, d_ksi, d_eth) * Vm + K(g, g_metrics, i, j, d_ksi, d_eth);
     };
 
+    /// eq_vu along a span without blades (MeridionalBladeMode::VANELESS), whose
+    /// entropy and angular momentum are set apart: the walls' force does not have
+    /// to lie along -V as K's does. Its power is the dissipation and its moment the
+    /// change of r Vu, so its meridional component is
+    /// -(T ds/dm + (Vu / r) d(r Vu)/dm), in place of K's -cos^2(beta) T ds/dm (the
+    /// same for a force along -V). With the meridional gradient's terms only, as
+    /// K's (both gradients are 0 without).
+    inline auto eq_vu_vaneless = [](const auto &g, const auto &g_metrics, size_t i, size_t j, auto d_ksi, auto d_eth)
+    {
+        const auto &gp = g(i, j);
+        auto beta = abs(gp.Vm) > 1e-1 ? atan2(gp.Vu, gp.Vm) : std::numbers::pi / 2.;
+        auto sb = sin(beta);
+        auto force = gp.sgp * (sb * sb * gp.Ts * gp.ds_dm + (gp.y > 0. ? gp.Vu / gp.y * gp.drVu_dm : 0.));
+        return eq_vu(g, g_metrics, i, j, d_ksi, d_eth) + force;
+    };
+
     // auto eq_vu = [](const auto &g, const auto &g_metrics, size_t i, size_t j, auto d_ksi, auto d_eth)
     // {
     //     const auto &gp = g(i, j);

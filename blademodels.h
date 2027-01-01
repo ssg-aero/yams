@@ -4,7 +4,8 @@
  * The blade models of a throughflow calculation that yams does not carry: the slip
  * factor of an impeller, how the slip sets in along a row, how the incidence
  * fades after a leading edge, the deviation of a cascade, the loss of a blade
- * row. They come from a
+ * row, the loss and the angular momentum left along a span of the channel
+ * without blades. They come from a
  * plugin: a shared library loaded at run time (load, or the YAMS_BLADE_MODELS
  * environment variable), or tables registered by the program itself
  * (register_models).
@@ -233,6 +234,58 @@ typedef struct yams_blade_models
 typedef const yams_blade_models *(*yams_blade_models_entry)(void);
 #define YAMS_BLADE_MODELS_ENTRY "yams_blade_models_plugin"
 
+/// What the model of a span of the channel without blades gives
+typedef struct yams_vaneless_output
+{
+    /// The span's loss coefficient, as yams_loss_model::loss: the loss of total
+    /// pressure over the total pressure of the span's start less its static
+    /// pressure, 0 or more
+    double loss;
+    /// What the span leaves of the angular momentum: r Vu at its end over r Vu at
+    /// its start, in [0, 1] (1: none taken)
+    double swirl;
+} yams_vaneless_output;
+
+/// The model of a span of the channel without blades (a row that is said
+/// vaneless): between two stations the walls take total pressure and angular
+/// momentum from the flow. It is given a stream line through the span as a loss
+/// model is one through a blade row (yams_loss_input), from the span's start
+/// (index 0) to its end (n - 1), with what a span without blades has of it: no
+/// rotation, no blade (the counts, the thicknesses, the clearance and the
+/// throat are 0), `k` the flow's own angles, and the row's roughness and
+/// viscosity.
+typedef struct yams_vaneless_model
+{
+    const char *name;
+    /// Writes the span's loss coefficient and the angular momentum it leaves on
+    /// this stream line. Not a number in either: outside the model's domain.
+    void (*span)(const yams_loss_input *, yams_vaneless_output *);
+    /// YAMS_LOSS_MEAN_LINE: asked on the middle stream line only, what it gives
+    /// is taken on every stream line of the span
+    unsigned flags;
+    /// What the model has to say of this input, as yams_slip_model::warning
+    int (*warning)(const yams_loss_input *, char *text, int size);
+} yams_vaneless_model;
+
+/// The version of the table below, yams_vaneless_models::abi
+#define YAMS_VANELESS_MODELS_ABI 1u
+
+/// The models of the spans without blades: a table of its own, that came after
+/// yams_blade_models and leaves it as it is
+typedef struct yams_vaneless_models
+{
+    unsigned abi; ///< YAMS_VANELESS_MODELS_ABI
+    const yams_vaneless_model *models;
+    unsigned n;
+    const char *default_model; ///< the model taken when none is named (0: none)
+} yams_vaneless_models;
+
+/// A second function a plugin may export, named YAMS_VANELESS_MODELS_ENTRY: a
+/// plugin without it has no such model, and a yams that came before it does not
+/// look for it
+typedef const yams_vaneless_models *(*yams_vaneless_models_entry)(void);
+#define YAMS_VANELESS_MODELS_ENTRY "yams_vaneless_models_plugin"
+
 #ifdef __cplusplus
 } // extern "C"
 
@@ -324,6 +377,17 @@ namespace yams::blade_models
         std::string warn(const yams_loss_input &in) const { return detail::warning_text(warning, in); }
     };
 
+    struct VanelessModel
+    {
+        std::string name;
+        void (*span)(const yams_loss_input *, yams_vaneless_output *){};
+        unsigned flags{};
+        int (*warning)(const yams_loss_input *, char *, int){};
+        /// What the model has to say of this input (yams_vaneless_model::warning),
+        /// empty when nothing
+        std::string warn(const yams_loss_input &in) const { return detail::warning_text(warning, in); }
+    };
+
     namespace detail
     {
         struct Registry
@@ -333,7 +397,8 @@ namespace yams::blade_models
             std::vector<WeightModel> slip_distribution, incidence;
             std::vector<DeviationModel> deviation;
             std::vector<LossModel> loss;
-            std::string default_slip, default_slip_distribution, default_incidence, default_deviation, default_loss;
+            std::vector<VanelessModel> vaneless;
+            std::string default_slip, default_slip_distribution, default_incidence, default_deviation, default_loss, default_vaneless;
             std::vector<std::string> plugins; ///< "name version" of each table registered
             bool env_read{false};
         };
@@ -384,6 +449,18 @@ namespace yams::blade_models
             r.plugins.push_back(std::string(t.name ? t.name : "?") + " " + (t.version ? t.version : ""));
         }
 
+        inline void add(Registry &r, const yams_vaneless_models &t)
+        {
+            if (t.abi != YAMS_VANELESS_MODELS_ABI)
+                throw std::runtime_error("yams: a table of vaneless span models has interface version " + std::to_string(t.abi) +
+                                         ", this yams takes " + std::to_string(YAMS_VANELESS_MODELS_ABI));
+            for (unsigned k = 0; k < t.n; k++)
+                if (t.models[k].name && t.models[k].span)
+                    put(r.vaneless, VanelessModel{t.models[k].name, t.models[k].span, t.models[k].flags, t.models[k].warning});
+            if (t.default_model && *t.default_model)
+                r.default_vaneless = t.default_model;
+        }
+
         inline void load_into(Registry &r, const std::string &path)
         {
 #if defined(_WIN32)
@@ -391,6 +468,7 @@ namespace yams::blade_models
             if (!lib)
                 throw std::runtime_error("yams: cannot load the blade models plugin " + path + " (error " + std::to_string(GetLastError()) + ")");
             auto entry = reinterpret_cast<yams_blade_models_entry>(reinterpret_cast<void *>(GetProcAddress(lib, YAMS_BLADE_MODELS_ENTRY)));
+            auto vaneless = reinterpret_cast<yams_vaneless_models_entry>(reinterpret_cast<void *>(GetProcAddress(lib, YAMS_VANELESS_MODELS_ENTRY)));
 #else
             void *lib = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
             if (!lib)
@@ -399,13 +477,22 @@ namespace yams::blade_models
                 throw std::runtime_error("yams: cannot load the blade models plugin " + path + (why ? std::string(": ") + why : std::string()));
             }
             auto entry = reinterpret_cast<yams_blade_models_entry>(dlsym(lib, YAMS_BLADE_MODELS_ENTRY));
+            auto vaneless = reinterpret_cast<yams_vaneless_models_entry>(dlsym(lib, YAMS_VANELESS_MODELS_ENTRY));
 #endif
             if (!entry)
                 throw std::runtime_error("yams: " + path + " is not a blade models plugin (no " YAMS_BLADE_MODELS_ENTRY ")");
             const yams_blade_models *t = entry();
             if (!t)
                 throw std::runtime_error("yams: the blade models plugin " + path + " gave no table");
+            // (both tables read before either is taken: a plugin is loaded whole
+            // or not at all)
+            const yams_vaneless_models *v = vaneless ? vaneless() : nullptr;
+            if (v && v->abi != YAMS_VANELESS_MODELS_ABI)
+                throw std::runtime_error("yams: the blade models plugin " + path + " has vaneless span models of interface version " +
+                                         std::to_string(v->abi) + ", this yams takes " + std::to_string(YAMS_VANELESS_MODELS_ABI));
             add(r, *t);
+            if (v)
+                add(r, *v);
         }
 
         /// The registry, locked, the YAMS_BLADE_MODELS plugin loaded at the first call
@@ -456,6 +543,14 @@ namespace yams::blade_models
     /// Registers a table of models made by the program itself (the table's strings
     /// are copied, its functions must stay)
     inline void register_models(const yams_blade_models &table)
+    {
+        detail::Locked reg;
+        detail::add(reg.r, table);
+    }
+
+    /// Registers the models of spans without blades made by the program itself,
+    /// as register_models
+    inline void register_vaneless_models(const yams_vaneless_models &table)
     {
         detail::Locked reg;
         detail::add(reg.r, table);
@@ -512,6 +607,28 @@ namespace yams::blade_models
         for (const auto &m : reg.r.loss)
             names.push_back(m.name);
         return names;
+    }
+
+    inline std::vector<std::string> vaneless_names()
+    {
+        detail::Locked reg;
+        std::vector<std::string> names;
+        for (const auto &m : reg.r.vaneless)
+            names.push_back(m.name);
+        return names;
+    }
+
+    /// The model of spans without blades `name`, or the default one for an empty
+    /// name
+    /// @throw std::invalid_argument when there is none
+    inline VanelessModel vaneless(std::string_view name = {})
+    {
+        detail::Locked reg;
+        if (const auto *m = detail::find(reg.r.vaneless, reg.r.default_vaneless, name))
+            return *m;
+        // (a table of such models alone counts as one loaded; a plugin without
+        // any came before them)
+        detail::missing("vaneless span", name, !reg.r.plugins.empty() || !reg.r.vaneless.empty());
     }
 
     /// The loss model `name`, or the default one for an empty name

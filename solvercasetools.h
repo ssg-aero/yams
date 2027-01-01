@@ -119,7 +119,7 @@ namespace yams
         const auto nj = g.nCols();
         for(auto & bld_info: solver_case.bld_info_lst)
         {
-            if( bld_info.mode != MeridionalBladeMode::DIRECT)
+            if( bld_info.mode != MeridionalBladeMode::DIRECT && bld_info.mode != MeridionalBladeMode::VANELESS)
             {
                 // a slip that depends on the flow also depends on the angle sought
                 // here: its caller finds both and gives `slip` for the design's flow

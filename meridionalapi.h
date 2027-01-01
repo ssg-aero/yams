@@ -142,6 +142,13 @@ namespace yams::api
         /// share of the stream line's meridional length in the row, 0 the
         /// leading edge to 1 the trailing edge. Empty: at the leading edge.
         std::function<double(double l)> throat_position;
+        /// For a row without blades (BladeRow::vaneless), with `coefficient` (0
+        /// for a span that takes angular momentum alone; refused without it):
+        /// what the span leaves of the angular momentum against the relative
+        /// span l, r Vu at its end over r Vu at its start on the stream line, in
+        /// [0, 1]; what is taken sets in linearly along the span. Empty: all of
+        /// it is left. A model gives it with the coefficient.
+        std::function<double(double l)> swirl;
     };
 
     /// What a blade row is designed for (BladeRow::design), in place of its metal
@@ -234,6 +241,17 @@ namespace yams::api
         /// of the last place behind it. With the inlet's alone: that one everywhere.
         std::optional<double> blockage_le;
         std::optional<double> blockage_te;
+        /// A span of the channel without blades, between its two edges (a
+        /// vaneless diffuser, a bend): the flow is not guided there, and
+        /// metal_angle, blade_count, splitter_count, slip and design are not
+        /// read (a slip or a design is refused, and a rotation speed). The
+        /// angular momentum is kept along the stream lines but for what `loss`
+        /// takes of it: with Loss::coefficient, Loss::swirl; with a model, one
+        /// of the plugin's models of such spans
+        /// (yams::blade_models::vaneless_names, blademodels.h's
+        /// yams_vaneless_model), which gives both and is given of Loss the
+        /// roughness and the viscosity. Without `loss`: as if there were no row.
+        bool vaneless{false};
     };
 
     /// The blade count of a row for its slip model (yams_slip_input::z_effective):
@@ -715,6 +733,8 @@ namespace yams::api
         ///   that has no answer for the solved flow (not a number: the
         ///   coefficient stays where the iterations left it), for a run without
         ///   a field that is not a number;
+        /// - the same of the model of a row without blades
+        ///   (yams_vaneless_model::warning);
         /// - a run diverged with the meridional gradient's terms in
         ///   MeridionalGradient::Auto, run again without them (this result);
         /// - points at the Vm floor (Result::floor_points), whatever the status:
@@ -729,6 +749,11 @@ namespace yams::api
         /// (loss_coefficients[row][stream line], Loss' definition) as the last
         /// iteration took it; empty for a row without loss (BladeRow::loss).
         std::vector<std::vector<double>> loss_coefficients;
+        /// What each row without blades (BladeRow::vaneless) leaves of the
+        /// angular momentum on each stream line (swirl_left[row][stream line],
+        /// Loss::swirl's definition) as the last iteration took it; empty for a
+        /// blade row, and for a span without a model or a given Loss::swirl.
+        std::vector<std::vector<double>> swirl_left;
     };
 
     /// Progress callback (iteration, residual max, residual mean); return false to
@@ -1581,8 +1606,14 @@ namespace yams::api
                 if (row.design->work_coefficient && row.rpm == 0.)
                     throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: no work coefficient, give its design's beta_out");
             }
-            else if (!row.metal_angle)
+            else if (!row.metal_angle && !row.vaneless)
                 throw std::invalid_argument("yams: blade row " + row.name + " has no metal angle");
+            if (row.vaneless && (row.design || row.slip || row.rpm != 0.))
+                throw std::invalid_argument("yams: row " + row.name + " is without blades (vaneless): no design, no slip, no rotation speed there");
+            if (row.vaneless && row.loss && row.loss->swirl && !row.loss->coefficient)
+                throw std::invalid_argument("yams: row " + row.name + "'s loss: the angular momentum left (swirl) is given with the loss coefficient (0 for none), not with a model");
+            if (!row.vaneless && row.loss && row.loss->swirl)
+                throw std::invalid_argument("yams: blade row " + row.name + "'s loss: the angular momentum left (swirl) is for a row without blades (vaneless)");
             for (bool te : {false, true})
             {
                 edge_hard.push_back(hard.size());
@@ -1804,12 +1835,17 @@ namespace yams::api
             b.omg = row.rpm * std::numbers::pi / 30.;
             b.z_ = row.blade_count;
             effective_blade_count(row); // splitter_length checked, whatever the slip
-            if (!opt.incidence_blending.empty() && row.blade_count > 0)
+            if (!opt.incidence_blending.empty() && row.blade_count > 0 && !row.vaneless)
             {
                 b.incidence_blending = blade_models::incidence(opt.incidence_blending == "default" ? std::string() : opt.incidence_blending).weight;
                 b.incidence_pitch = 2. * std::numbers::pi / double(row.blade_count);
             }
-            if (!row.design)
+            if (row.vaneless)
+            {
+                b.mode = MeridionalBladeMode::VANELESS;
+                b.z_ = 0;
+            }
+            else if (!row.design)
             {
                 b.mode = MeridionalBladeMode::DIRECT;
                 b.k = row.metal_angle;
@@ -1935,13 +1971,29 @@ namespace yams::api
                                              { const double w = f(d / 20.); return w >= 0. && std::isfinite(w); }))
                         throw std::invalid_argument("yams: blade row " + row.name + "'s loss coefficient is negative or not a number");
                     b.loss = loss.coefficient;
+                    if (loss.swirl)
+                    {
+                        if (!std::ranges::all_of(std::views::iota(0, 21), [&f = loss.swirl](int d)
+                                                 { const double w = f(d / 20.); return w >= 0. && w <= 1.; }))
+                            throw std::invalid_argument("yams: row " + row.name + "'s loss: the angular momentum left (swirl) is outside [0, 1]");
+                        b.swirl = loss.swirl;
+                    }
+                }
+                else if (row.vaneless)
+                {
+                    // (throws without such a model: no plugin, or an unknown name)
+                    const auto model = blade_models::vaneless(loss.model);
+                    b.vaneless_model = model.span;
+                    b.loss_mean_line = model.flags & YAMS_LOSS_MEAN_LINE;
+                    b.loss_base.roughness = loss.roughness;
+                    b.loss_base.viscosity = loss.viscosity;
                 }
                 else
                 {
                     // (throws without such a model: no plugin, or an unknown name)
                     const auto model = blade_models::loss(loss.model);
                     if (row.blade_count == 0)
-                        throw std::invalid_argument("yams: blade row " + row.name + " has no blade: no loss model there, give the loss coefficient");
+                        throw std::invalid_argument("yams: blade row " + row.name + " has no blade: no loss model there, give the loss coefficient, or say the row vaneless");
                     const double r1 = detail::edge_radius(g, size_t(b.i1)), r2 = detail::edge_radius(g, size_t(b.i2));
                     if ((model.flags & YAMS_LOSS_ROTOR) && row.rpm == 0.)
                         throw std::invalid_argument("yams: blade row " + row.name + " does not rotate: the loss model '" + model.name + "' is one of rotors");
@@ -2696,6 +2748,7 @@ namespace yams::api
         // the rows' losses: the coefficients taken, and what their models say
         // of the solved flow (the stream lines they are asked on)
         res.loss_coefficients.assign(pb.rows.size(), {});
+        res.swirl_left.assign(pb.rows.size(), {});
         for (size_t r = 0; r < pb.rows.size() && r < sc.bld_info_lst.size(); r++)
         {
             if (r < sc.loss_held.size())
@@ -2720,6 +2773,35 @@ namespace yams::api
                         "blade row {}: the loss coefficient ({:.3f} at stream line {}) would take more than {:.0f} % of the relative total "
                         "pressure on {} of {} stream line(s): the solver stops there, the coefficient is not applied whole",
                         pb.rows[r].name, res.loss_coefficients[r][j_limit], j_limit, 100. * loss_limit, n_limit, g.nCols()));
+            }
+            if (r < sc.swirl_held.size())
+                res.swirl_left[r].assign(sc.swirl_held[r].begin(), sc.swirl_held[r].end());
+            if (bld.has_vaneless_model() && finite && !sc.diverged)
+            {
+                const auto model = blade_models::vaneless(pb.rows[r].loss->model);
+                const size_t nj = g.nCols(), n_asked = bld.loss_mean_line ? 1 : nj;
+                std::vector<LossArrays> arrays(n_asked);
+                std::vector<std::pair<size_t, yams_loss_input>> inputs;
+                size_t n_out = 0, j_out = 0;
+                for (size_t q = 0; q < n_asked; q++)
+                {
+                    const size_t j = bld.loss_mean_line ? nj / 2 : q;
+                    inputs.emplace_back(j, loss_input(sc, bld, int(j), arrays[q]));
+                    yams_vaneless_output out{std::numeric_limits<double>::quiet_NaN(), 1.};
+                    model.span(&inputs.back().second, &out);
+                    if (!(out.loss >= 0.) || !std::isfinite(out.loss) || !(out.swirl >= 0. && out.swirl <= 1.))
+                        if (n_out++ == 0)
+                            j_out = j;
+                }
+                if (n_out > 0)
+                    res.warnings.push_back(std::format(
+                        "row {}, vaneless span model '{}': the solved flow is outside the model's domain on {} of {} stream line(s) asked "
+                        "(stream line {}): the loss coefficient and the angular momentum left stay where the iterations left them ({:.4f} and "
+                        "{:.4f} there)",
+                        pb.rows[r].name, model.name, n_out, n_asked, j_out, j_out < res.loss_coefficients[r].size() ? res.loss_coefficients[r][j_out] : 0.,
+                        j_out < res.swirl_left[r].size() ? res.swirl_left[r][j_out] : 1.));
+                if (auto w = detail::model_warning("vaneless span", model, inputs, n_asked, pb.rows[r].name); !w.empty())
+                    res.warnings.push_back(std::move(w));
             }
             if (!bld.loss_model || !finite || sc.diverged)
                 continue;
