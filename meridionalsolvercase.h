@@ -280,6 +280,15 @@ namespace yams
         std::vector<std::vector<T>> loss_held;
         /// The share of a loss model's new coefficient taken at each iteration
         T loss_relaxation = 0.5;
+        /// The iteration from which the loss models are asked, counted from 0:
+        /// before, the flow is the initial one, then one made with the initial
+        /// density, and a model's coefficient stays where it is (0 on a new
+        /// case). A run of no more iterations than that asks them from the first.
+        int loss_start = 2;
+        /// The most a model's loss coefficient moves at one iteration, as the
+        /// share of the leading edge's relative total pressure it takes; and it
+        /// moves towards no more than the whole of that pressure
+        T loss_step = 0.1;
         /// The largest move of a model's loss coefficient as the last iteration
         /// started (hold_losses), and the move under which the run may be said
         /// converged

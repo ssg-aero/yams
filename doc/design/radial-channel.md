@@ -477,8 +477,13 @@ soit le rayon du bord de fuite). Drapeaux : `YAMS_LOSS_ROTOR`,
 courant du milieu, son coefficient pris sur toutes). Côté `yams::api`,
 `BladeRow::loss` (`Loss`) porte soit le coefficient donné contre l'envergure,
 soit le nom du modèle et les données d'aube. Le solveur interroge le modèle au
-début de chaque itération, sur l'écoulement de la précédente, et avance de
-moitié vers sa réponse (`SolverCase::loss_relaxation`) ; une réponse non finie
+début de chaque itération à partir de la troisième (`SolverCase::loss_start`),
+sur l'écoulement de la précédente, et avance de
+moitié vers sa réponse (`SolverCase::loss_relaxation`), sans que le coefficient
+bouge en une itération de plus d'un dixième de la pression totale relative du
+bord d'attaque (`SolverCase::loss_step` : interrogé sur l'écoulement des
+premières itérations, loin de la solution, un modèle peut répondre un
+coefficient au-delà de toute pression) ; une réponse non finie
 laisse le coefficient où il est, et `solve` le dit dans `Result::warnings`.
 `Result::loss_coefficients` donne les coefficients pris, par rangée et par
 ligne de courant. L'ancien `BladeInfo::omg_` (perte retirée de la pression
