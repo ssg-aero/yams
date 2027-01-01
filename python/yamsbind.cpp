@@ -144,6 +144,7 @@ PYBIND11_MODULE(yams, m)
     .value("DESIGN_ALPHA_OUT", MeridionalBladeMode::DESIGN_ALPHA_OUT)
     .value("DESIGN_PSI", MeridionalBladeMode::DESIGN_PSI)
     .value("DIRECT", MeridionalBladeMode::DIRECT)
+    .value("VANELESS", MeridionalBladeMode::VANELESS)
     ;
 
     // The blade models (blademodels.h): slip models, slip distributions, incidence
@@ -160,6 +161,7 @@ PYBIND11_MODULE(yams, m)
               d["incidence"] = blade_models::incidence_names();
               d["deviation"] = blade_models::deviation_names();
               d["loss"] = blade_models::loss_names();
+              d["vaneless"] = blade_models::vaneless_names();
               return d;
           },
           "The plugins loaded and the names of their models, by kind");

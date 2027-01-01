@@ -490,6 +490,38 @@ ligne de courant. L'ancien `BladeInfo::omg_` (perte retirée de la pression
 totale absolue, rapportée à ρW²/2) reste tel quel pour qui construit son
 `SolverCase` à la main.
 
+**Tronçon sans aubes** (`BladeRow::vaneless`, `MeridionalBladeMode::VANELESS`) :
+une « rangée » entre deux stations où l'écoulement n'est pas guidé (diffuseur
+lisse, espace entre une roue et des aubes, coude). Pas d'angle métal, pas de
+nombre d'aubes, pas de glissement, pas de conception, pas de rotation
+(`make_case` refuse les trois derniers). Le moment cinétique y est conservé le
+long des lignes de courant, moins ce que les parois en prennent : `Loss::swirl`
+(r Vu à la sortie sur r Vu à l'entrée, contre l'envergure, avec
+`Loss::coefficient`), ou un modèle du plugin. Ce modèle n'est pas un modèle de
+perte de rangée : il rend deux nombres, le coefficient de perte (même
+définition, sur l'entrée du tronçon) et le moment cinétique laissé
+(`yams_vaneless_model`, `yams_vaneless_output`). Il reçoit la ligne de courant
+comme un modèle de perte (`yams_loss_input`), sans aubes : comptes, épaisseurs
+et col à 0, `k` l'angle de l'écoulement, avec la rugosité et la viscosité de
+`Loss`. Ces modèles sont dans une table à part
+(`yams_vaneless_models`), qu'un plugin exporte par une seconde fonction,
+`yams_vaneless_models_plugin` : la table `yams_blade_models` et sa version ne
+changent pas, un plugin sans cette fonction n'a pas de tel modèle, et un yams
+antérieur ne la cherche pas. Un programme enregistre les siens par
+`register_vaneless_models`. Le solveur tient les deux nombres comme le
+coefficient d'une rangée (`SolverCase::loss_held`, `swirl_held`, mêmes
+relaxation, départ et tolérance), et répartit ce qui est pris linéairement en m
+le long du tronçon. `Result::swirl_left` donne le moment cinétique laissé, par
+rangée et par ligne de courant. Sans `loss`, le tronçon est comme s'il n'y
+avait pas de rangée. L'équilibre le long d'une station oblique
+(`eq_vu_vaneless`, avec les termes du gradient méridien) prend la force
+méridienne des parois du bilan de puissance et de moment : entropie et moment
+cinétique y sont fixés séparément, la force n'a pas à être opposée à la
+vitesse. `Loss::swirl` se donne avec `Loss::coefficient` (0 pour un tronçon
+qui ne prend que du moment cinétique). Limite : le tronçon ne peut pas partir du bord de fuite
+d'une rangée (il lui faut une station en amont qui ne soit pas dans une
+rangée).
+
 **Chargement** : `yams::blade_models::load(chemin)`, ou la variable
 d'environnement `YAMS_BLADE_MODELS` lue au premier accès ; un programme peut
 aussi enregistrer ses propres tables (`register_models`). Chaque programme
@@ -511,13 +543,16 @@ déchargée.
   `"default"`.
 - `BladeInfo::compute_dev` : le modèle `BladeInfo::deviation_model`, ou celui
   par défaut du plugin ; sans plugin, erreur.
+- `Loss::model` d'une rangée `vaneless` : nom d'un modèle de tronçon sans
+  aubes (`yams::blade_models::vaneless_names`) ; vide, celui par défaut du
+  plugin.
 - Python : `yams.load_blade_models`, `yams.blade_models()`,
   `yams.slip_factor`, `BladeInfo.set_slip_model`, `set_slip_distribution`,
   `set_incidence_blending`, `set_deviation_model`.
 
 **Tests** : `tests_blademodels` éprouve le registre et les accroches du
 solveur (glissement, répartition, mélange d'incidence, déviation, aller-retour
-conception → direct) avec des modèles factices. Les tests de yams tournent
+conception → direct, pertes, tronçon sans aubes) avec des modèles factices. Les tests de yams tournent
 sans plugin (ctest vide `YAMS_BLADE_MODELS`). Les valeurs des vrais modèles
 et leurs calculs complets sont testés dans le dépôt du plugin, qui compile
 les en-têtes de yams : **à relancer quand yams change**.

@@ -87,8 +87,34 @@ namespace
         return std::snprintf(text, size_t(size), "%d points, clearance %.4f", in->n, in->tip_clearance);
     }
 
+    // Models of spans without blades: loss and angular momentum left moving with
+    // the span, keeping the last input; one with no answer
+    yams_loss_input last_span_input{};
+    std::array<double, 2> last_span_k{}, last_span_flow{};
+    void stub_span(const yams_loss_input *in, yams_vaneless_output *out)
+    {
+        last_span_input = *in;
+        last_span_k = {in->k[0], in->k[in->n - 1]};
+        last_span_flow = {std::atan2(in->wu[0], in->vm[0]), std::atan2(in->wu[in->n - 1], in->vm[in->n - 1])};
+        out->loss = 0.05 + 0.1 * in->l;
+        out->swirl = 0.95 - 0.1 * in->l;
+    }
+    void stub_span_nan(const yams_loss_input *, yams_vaneless_output *out) { out->loss = 0.1, out->swirl = std::nan(""); }
+    int stub_span_warning(const yams_loss_input *in, char *text, int size)
+    {
+        return std::snprintf(text, size_t(size), "%d points, %.0f blades", in->n, in->z_full);
+    }
+
     void register_stubs()
     {
+        static const yams_vaneless_model spans[] = {
+            {"stub_span", stub_span, 0, nullptr},
+            {"stub_span_mean", stub_span, YAMS_LOSS_MEAN_LINE, stub_span_warning},
+            {"stub_span_nan", stub_span_nan, 0, nullptr},
+        };
+        static const yams_vaneless_models span_table = {YAMS_VANELESS_MODELS_ABI, spans, unsigned(std::size(spans)), nullptr};
+        static const bool spans_done = (yams::blade_models::register_vaneless_models(span_table), true);
+        (void)spans_done;
         static const yams_slip_model slip[] = {
             {"stub", stub_sigma, 0},
             {"stub_flow", stub_sigma_flow, YAMS_SLIP_FLOW},
@@ -724,5 +750,217 @@ TEST_CASE("blademodels.loss")
         CHECK_THROWS_AS(make_case(axial), std::invalid_argument);
         axial.rows[0].loss = Loss{.model = "stub_loss"};
         CHECK_NOTHROW(make_case(axial));
+    }
+}
+
+// A span of the channel without blades (BladeRow::vaneless): the flow keeps its
+// angular momentum but for what the span's loss takes of it
+TEST_CASE("blademodels.vaneless")
+{
+    using namespace yams::api;
+    namespace bm = yams::blade_models;
+    register_stubs();
+    CHECK(std::ranges::count(bm::vaneless_names(), "stub_span") == 1);
+    CHECK(bm::vaneless("stub_span_mean").flags == YAMS_LOSS_MEAN_LINE);
+    CHECK_THROWS_AS(bm::vaneless("no such span"), std::invalid_argument);
+    CHECK_THROWS_AS(bm::vaneless(), std::invalid_argument); // no default
+    {
+        static const yams_vaneless_models other = {YAMS_VANELESS_MODELS_ABI + 1, nullptr, 0, nullptr};
+        CHECK_THROWS_AS(bm::register_vaneless_models(other), std::runtime_error);
+    }
+
+    using yams::tests::centrifugal_r2;
+    const double r3 = 1.1 * centrifugal_r2, r4 = 1.4 * centrifugal_r2;
+    auto stage = [&](std::optional<Loss> loss)
+    {
+        auto pb = impeller();
+        pb.rows.push_back({
+            .name = "Span",
+            .le_trace = Curve2d{{{0.035, r3}, {0.030, r3}}, {0., 0., 1., 1.}, 1},
+            .te_trace = Curve2d{{{0.035, r4}, {0.030, r4}}, {0., 0., 1., 1.}, 1},
+        });
+        pb.rows[1].vaneless = true;
+        pb.rows[1].loss = std::move(loss);
+        return pb;
+    };
+    // what a solved span did, against the loss coefficients and the angular
+    // momentum it was to leave, of the relative span
+    auto check = [](const Result &res, auto &&coefficient, auto &&left)
+    {
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols();
+        const auto [i_le, i_te] = res.rows[1];
+        REQUIRE(i_te > i_le + 1);
+        for (size_t j = 0; j < nj; j++)
+        {
+            CAPTURE(j);
+            const auto &le = g(i_le, j), &te = g(i_te, j);
+            const double l = te.l / g(i_te, nj - 1).l, w = coefficient(l), s = left(l);
+            CHECK(te.y * te.Vu == doctest::Approx(s * le.y * le.Vu).epsilon(1e-5));
+            // what is taken sets in linearly, and nothing more behind the span
+            for (size_t i = i_le; i <= i_te; i++)
+            {
+                const double share = (g(i, j).m - le.m) / (te.m - le.m);
+                CHECK(g(i, j).y * g(i, j).Vu == doctest::Approx((1. - (1. - s) * share) * le.y * le.Vu).epsilon(1e-5));
+            }
+            const auto &out = g(g.nRows() - 1, j);
+            CHECK(out.y * out.Vu == doctest::Approx(te.y * te.Vu).epsilon(1e-5));
+            // no work: the total temperature stays, the total pressure loses the
+            // coefficient's share of the start's dynamic pressure
+            CHECK(te.Tt == doctest::Approx(le.Tt).epsilon(1e-5));
+            const double pt = le.Ps * std::pow(1. + (le.Vm * le.Vm + le.Vu * le.Vu) / (2. * le.Cp * le.Ts), le.ga / (le.ga - 1.));
+            CHECK(1. - te.Pt / le.Pt == doctest::Approx(w * (pt - le.Ps) / pt).epsilon(1e-3).scale(1e-9));
+        }
+    };
+    auto none = [](double) { return 0.; };
+    auto all = [](double) { return 1.; };
+
+    // without loss: as the channel without the row
+    {
+        const auto res = solve(stage(std::nullopt));
+        REQUIRE(res.status == Status::Converged);
+        check(res, none, all);
+        REQUIRE(res.swirl_left.size() == 2);
+        CHECK(res.swirl_left[1].empty());
+        CHECK(res.loss_coefficients[1].empty());
+        CHECK(res.metal_angles[1] == nullptr);
+        const auto free = solve(impeller());
+        REQUIRE(free.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g, &g0 = *free.solver_case.gi->g;
+        const size_t j = g.nCols() / 2;
+        CHECK(g(g.nRows() - 1, j).Ps == doctest::Approx(g0(g0.nRows() - 1, j).Ps).epsilon(1e-3));
+    }
+    // given: a loss alone, then with the angular momentum it leaves
+    {
+        const auto res = solve(stage(Loss{.coefficient = [](double) { return 0.1; }}));
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double) { return 0.1; }, all);
+        CHECK(res.swirl_left[1].empty());
+    }
+    {
+        auto w = [](double l) { return 0.08 + 0.04 * l; };
+        auto s = [](double l) { return 0.9 - 0.05 * l; };
+        const auto res = solve(stage(Loss{.coefficient = w, .swirl = s}));
+        REQUIRE(res.status == Status::Converged);
+        check(res, w, s);
+        const size_t nj = res.solver_case.gi->g->nCols();
+        REQUIRE(res.swirl_left[1].size() == nj);
+        CHECK(res.swirl_left[1][0] == doctest::Approx(0.9));
+        CHECK(res.swirl_left[1][nj - 1] == doctest::Approx(0.85));
+        CHECK(res.swirl_left[0].empty());
+        // less angular momentum left than by the loss alone
+        const auto kept = solve(stage(Loss{.coefficient = w}));
+        const auto &g = *res.solver_case.gi->g, &g1 = *kept.solver_case.gi->g;
+        const size_t i = res.rows[1].i_te, j = nj / 2;
+        CHECK(std::abs(g(i, j).Vu) < std::abs(g1(i, j).Vu));
+    }
+    // angular momentum taken without loss: the coefficient given as none
+    {
+        auto s = [](double) { return 0.9; };
+        const auto res = solve(stage(Loss{.coefficient = none, .swirl = s}));
+        REQUIRE(res.status == Status::Converged);
+        check(res, none, s);
+    }
+    // a span's model on a row that is not one (a case made by hand): not asked
+    {
+        auto sc = make_case(stage(Loss{.model = "stub_span"}));
+        auto &bld = sc.bld_info_lst[1];
+        REQUIRE(bld.has_vaneless_model());
+        CHECK(bld.has_loss());
+        bld.mode = yams::MeridionalBladeMode::DIRECT;
+        CHECK(!bld.has_vaneless_model());
+        CHECK(!bld.has_loss());
+        yams::hold_losses(sc);
+        CHECK(sc.swirl_held[1].empty());
+        CHECK(sc.loss_held[1].empty());
+    }
+    // the radial equilibrium along a span (eq_vu_vaneless): the walls' meridional
+    // force is the dissipation's and the angular momentum's together
+    {
+        yams::MeridionalGrid<double> g(1, 1);
+        auto &p = g(0, 0);
+        p.Vm = 60., p.Vu = 130., p.y = 0.1, p.sgp = 0.4, p.cgp = std::sqrt(1. - 0.16), p.Ts = 320.;
+        p.ds_dm = 35.;
+        const double v2 = p.Vm * p.Vm + p.Vu * p.Vu, sin2 = p.Vu * p.Vu / v2;
+        auto gap = [&] { return yams::eq_vu_vaneless(g, 0, 0, 0, 0., 0.) - yams::eq_vu(g, 0, 0, 0, 0., 0.); };
+        // no angular momentum taken: the whole of T ds/dm, where a force along -V
+        // has cos^2(beta) of it
+        p.drVu_dm = 0.;
+        CHECK(gap() == doctest::Approx(p.sgp * sin2 * p.Ts * p.ds_dm).epsilon(1e-12));
+        // what a force along -V takes of it: the same equation
+        p.drVu_dm = -p.y * p.Vu * p.Ts * p.ds_dm / v2;
+        CHECK(gap() == doctest::Approx(0.).scale(p.Ts * p.ds_dm));
+        // along a station normal to the stream lines: nothing of it
+        p.sgp = 0., p.drVu_dm = -3.;
+        CHECK(gap() == 0.);
+    }
+    // a model, per stream line: given the span as a loss model is a row, without blades
+    {
+        last_span_input = {};
+        const auto res = solve(stage(Loss{.model = "stub_span", .roughness = 2e-6, .viscosity = 1.7e-5}));
+        REQUIRE(res.status == Status::Converged);
+        check(res, [](double l) { return 0.05 + 0.1 * l; }, [](double l) { return 0.95 - 0.1 * l; });
+        const auto [i_le, i_te] = res.rows[1];
+        CHECK(last_span_input.n == int(i_te - i_le + 1));
+        CHECK(last_span_input.omega == 0.);
+        CHECK(last_span_input.z_full == 0.);
+        CHECK(last_span_input.z_effective == 0.);
+        CHECK(last_span_input.throat_area == 0.);
+        CHECK(last_span_input.roughness == 2e-6);
+        CHECK(last_span_input.viscosity == 1.7e-5);
+        CHECK(last_span_input.l == doctest::Approx(1.));
+        // no blade: the angles are the flow's
+        CHECK(last_span_k[0] == doctest::Approx(last_span_flow[0]));
+        CHECK(last_span_k[1] == doctest::Approx(last_span_flow[1]));
+        CHECK(last_span_input.shroud_k1 == doctest::Approx(std::atan2(last_span_input.shroud_wu1, last_span_input.shroud_vm1)));
+        CHECK(std::ranges::none_of(res.warnings, [](const std::string &w) { return w.contains("Span"); }));
+    }
+    // a mean line model: the middle stream line's on all, and what it says
+    {
+        const auto res = solve(stage(Loss{.model = "stub_span_mean"}));
+        REQUIRE(res.status == Status::Converged);
+        const auto &g = *res.solver_case.gi->g;
+        const size_t nj = g.nCols(), i_te = res.rows[1].i_te;
+        const double l = g(i_te, nj / 2).l / g(i_te, nj - 1).l;
+        check(res, [l](double) { return 0.05 + 0.1 * l; }, [l](double) { return 0.95 - 0.1 * l; });
+        const auto [i_le, i_te2] = res.rows[1];
+        const std::string said = std::format("blade row Span, vaneless span model 'stub_span_mean': {} points, 0 blades", i_te2 - i_le + 1);
+        CHECK(std::ranges::count(res.warnings, said) == 1);
+    }
+    // a model without answer: nothing taken, and said
+    {
+        const auto res = solve(stage(Loss{.model = "stub_span_nan"}));
+        REQUIRE(res.status == Status::Converged);
+        check(res, none, all);
+        CHECK(std::ranges::count_if(res.warnings, [](const std::string &w)
+                                    { return w.contains("row Span, vaneless span model 'stub_span_nan'") && w.contains("outside the model's domain"); }) == 1);
+    }
+    // refused
+    {
+        auto refused = [&](auto &&change, std::string_view why)
+        {
+            auto pb = stage(Loss{.coefficient = [](double) { return 0.1; }});
+            change(pb);
+            try
+            {
+                make_case(pb);
+                FAIL("not refused: " << why);
+            }
+            catch (const std::invalid_argument &e)
+            {
+                CHECK_MESSAGE(std::string(e.what()).contains(why), e.what());
+            }
+        };
+        refused([](Problem &pb) { pb.rows[1].rpm = 1000.; }, "without blades");
+        refused([](Problem &pb) { pb.rows[1].slip = Slip{.factor = [](double) { return 0.9; }}; }, "without blades");
+        refused([](Problem &pb) { pb.rows[1].design = Design{.beta_out = [](double) { return 0.5; }}; }, "without blades");
+        refused([](Problem &pb) { pb.rows[1].loss->swirl = [](double) { return 1.2; }; }, "outside [0, 1]");
+        // (with a model, which gives its own: not read, so not taken)
+        refused([](Problem &pb) { pb.rows[1].loss = Loss{.model = "stub_span", .swirl = [](double) { return 0.9; }}; }, "given with the loss coefficient");
+        refused([](Problem &pb) { pb.rows[0].loss = Loss{.coefficient = [](double) { return 0.1; }, .swirl = [](double) { return 0.9; }}; },
+                "for a row without blades");
+        refused([](Problem &pb) { pb.rows[1].loss = Loss{.model = "stub_loss"}; }, "vaneless span model 'stub_loss' not found");
+        // a span's model is not a blade row's
+        refused([](Problem &pb) { pb.rows[0].loss = Loss{.model = "stub_span"}; }, "loss model 'stub_span' not found");
     }
 }

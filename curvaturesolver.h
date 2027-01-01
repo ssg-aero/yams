@@ -361,6 +361,36 @@ namespace yams
         integrate_RK2_vm_sheet(vmi, i, gi, eq_vu, integrate);
     }
 
+    /// A station of a span without blades (MeridionalBladeMode::VANELESS), of
+    /// stations i1 to i2: the angular momentum of the span's start along each
+    /// stream line, less what the span takes of it (SolverCase::swirl_held),
+    /// linearly in the meridional length.
+    template <typename T>
+    auto eq_massflow_vaneless(T vmi, SolverCase<T> &solver_case, int i, int i1, int i2, bool integrate) -> void
+    {
+        auto &gi = *(solver_case.gi);
+        auto &g = *gi.g;
+        const int nj = int(g.nCols());
+        const int iB = g(i, 0).iB;
+        const auto &swirl = solver_case.swirl_held;
+        for (int j = 0; j < nj; j++)
+        {
+            // (the start's own comes from the station before it, as a leading edge's)
+            const auto &from = i == i1 ? g(i - 1, j) : g(i1, j);
+            T left{1};
+            if (i > i1 && size_t(iB) < swirl.size() && size_t(j) < swirl[iB].size())
+            {
+                const T length = g(i2, j).m - g(i1, j).m;
+                left = 1 - (1 - swirl[iB][j]) * (length > 0 ? (g(i, j).m - g(i1, j).m) / length : T(1));
+            }
+            g(i, j).Vu = g(i, j).y > 0. ? left * from.y * from.Vu / g(i, j).y : 0.;
+            g(i, j).bet = atan2(g(i, j).Vu - g(i, j).y * g(i, j).omg, g(i, j).Vm); // <- lag from previous
+        }
+        compute_gas_properties(solver_case, i); // needed for span grad
+        eval_span_grad(solver_case, i);
+        integrate_RK2_vm_sheet(vmi, i, gi, eq_vu_vaneless, integrate);
+    }
+
     /// A plugin's weight (RowWeight) at station i of stream line j, in the row of
     /// stations i1 to i2: the stream line's meridional abscissas and radii through
     /// the row are handed over.
@@ -481,9 +511,11 @@ namespace yams
             v->resize(n);
         // a designed row has no metal angle yet: those its design would give it
         // for this flow (at the leading edge, the flow's)
-        const bool designed = bld.mode != MeridionalBladeMode::DIRECT;
+        // (a span without blades has none at all: the flow's everywhere)
+        const bool vaneless = bld.mode == MeridionalBladeMode::VANELESS;
+        const bool designed = !vaneless && bld.mode != MeridionalBladeMode::DIRECT;
         const auto designed_k = designed ? designed_metal_angles(g, bld, j) : std::vector<T>{};
-        auto metal = [&](const auto &p) { return designed ? double(std::atan2(p.Vu - bld.omg * p.y, p.Vm)) : double(p.k); };
+        auto metal = [&](const auto &p) { return designed || vaneless ? double(std::atan2(p.Vu - bld.omg * p.y, p.Vm)) : double(p.k); };
         for (int q = 0; q < n; q++)
         {
             const auto &p = g(i1 + q, j);
@@ -491,7 +523,7 @@ namespace yams
             a.r[q] = p.y;
             a.vm[q] = p.Vm;
             a.wu[q] = p.Vu - bld.omg * p.y;
-            a.k[q] = designed ? double(designed_k[q]) : double(p.k);
+            a.k[q] = designed ? double(designed_k[q]) : metal(p);
             a.b[q] = g(i1 + q, nj - 1).l;
             a.rho[q] = p.rho;
             a.ts[q] = p.Ts;
@@ -560,19 +592,33 @@ namespace yams
         const auto &g = *solver_case.gi->g;
         const size_t nj = g.nCols();
         auto &held = solver_case.loss_held;
+        auto &swirl = solver_case.swirl_held;
         held.resize(solver_case.bld_info_lst.size());
+        swirl.resize(solver_case.bld_info_lst.size());
         solver_case.loss_change = T{};
         LossArrays arrays;
         for (size_t b = 0; b < held.size(); b++)
         {
             const auto &bld = solver_case.bld_info_lst[b];
+            // the angular momentum a span without blades leaves: given, or its
+            // model's, from all of it
+            // (a span's model on a row that is not one is not asked)
+            const bool vaneless = bld.mode == MeridionalBladeMode::VANELESS;
+            const bool span_model = bld.has_vaneless_model();
+            if (vaneless && (bld.swirl || span_model))
+                swirl[b].resize(nj, T(1));
+            else
+                swirl[b].clear();
+            if (vaneless && bld.swirl && !span_model)
+                for (size_t j = 0; j < nj; j++)
+                    swirl[b][j] = std::clamp(bld.swirl(g(bld.i2, j).l / g(bld.i2, nj - 1).l), T(0), T(1));
             if (!bld.has_loss())
             {
                 held[b].clear();
                 continue;
             }
             held[b].resize(nj, T{});
-            if (!bld.loss_model)
+            if (!bld.loss_model && !span_model)
             {
                 for (size_t j = 0; j < nj; j++)
                     held[b][j] = bld.loss(g(bld.i2, j).l / g(bld.i2, nj - 1).l);
@@ -586,8 +632,20 @@ namespace yams
             auto move = [&](size_t j, size_t to)
             {
                 const auto in = loss_input(solver_case, bld, int(j), arrays);
-                if (const double w = bld.loss_model(&in); w >= 0. && std::isfinite(w))
+                yams_vaneless_output out{std::numeric_limits<double>::quiet_NaN(), 1.};
+                if (span_model)
+                    bld.vaneless_model(&in, &out);
+                else
+                    out.loss = bld.loss_model(&in);
+                // (a span's model outside its domain for either leaves both)
+                if (const double w = out.loss; w >= 0. && std::isfinite(w) && out.swirl >= 0. && out.swirl <= 1.)
                 {
+                    if (span_model)
+                    {
+                        const T turn = solver_case.loss_relaxation * (T(out.swirl) - swirl[b][to]);
+                        swirl[b][to] += turn;
+                        solver_case.loss_change = std::max(solver_case.loss_change, std::abs(turn));
+                    }
                     // (no further than loss_step of the leading edge's relative
                     // total pressure at a time: a model asked of the flow of the
                     // first iterations, far from the solution's, may answer a
@@ -609,6 +667,8 @@ namespace yams
             {
                 move(nj / 2, 0);
                 std::fill(held[b].begin(), held[b].end(), held[b][0]);
+                if (span_model)
+                    std::fill(swirl[b].begin(), swirl[b].end(), swirl[b][0]);
             }
             else
                 for (size_t j = 0; j < nj; j++)
@@ -861,7 +921,11 @@ namespace yams
             auto i1 = solver_case.bld_info_lst[g(i, 0).iB].i1;
             auto i2 = solver_case.bld_info_lst[g(i, 0).iB].i2;
 
-            if(solver_case.bld_info_lst[g(i, 0).iB].mode == MeridionalBladeMode::DIRECT)
+            if(solver_case.bld_info_lst[g(i, 0).iB].mode == MeridionalBladeMode::VANELESS)
+            {
+                eq_massflow_vaneless(vmi, solver_case, i, i1, i2, integrate);
+            }
+            else if(solver_case.bld_info_lst[g(i, 0).iB].mode == MeridionalBladeMode::DIRECT)
             {
                 eq_massflow_blade_direct(vmi,solver_case, i, i1, i2, integrate);
             }
@@ -1434,7 +1498,7 @@ namespace yams
         // one such station
         std::vector<std::pair<size_t, size_t>> rows;
         for (const auto &b : solver_case.bld_info_lst)
-            if (b.i1 >= 0 && b.i2 > b.i1 + 1 && size_t(b.i2) < ni)
+            if (b.mode != MeridionalBladeMode::VANELESS && b.i1 >= 0 && b.i2 > b.i1 + 1 && size_t(b.i2) < ni)
                 rows.emplace_back(size_t(b.i1 + 1), size_t(b.i2));
         auto row_of = [&rows](size_t i) -> std::optional<std::pair<size_t, size_t>>
         {

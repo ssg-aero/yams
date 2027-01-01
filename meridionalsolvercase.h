@@ -88,7 +88,12 @@ namespace yams
         DESIGN_BETA_OUT,
         DESIGN_ALPHA_OUT,
         DESIGN_PSI,
-        DIRECT
+        DIRECT,
+        /// A span of the channel without blades, between two stations: the flow is
+        /// not guided, its angular momentum is kept along the stream lines but for
+        /// what the walls take of it (BladeInfo::swirl, vaneless_model), and it can
+        /// carry a loss as a row does. No metal angle, no slip, no deviation.
+        VANELESS
     };
 
     /// A weight along a blade row's stream line, as a blade models plugin gives it
@@ -177,7 +182,20 @@ namespace yams
         /// length in the row; not given: the leading edge), against the
         /// relative span l
         std::function<T(T)> loss_throat_width, loss_throat_position;
-        bool has_loss() const { return bool(loss) || bool(loss_model); }
+        /// In VANELESS mode: what the span leaves of the angular momentum against
+        /// the relative span l, r Vu at its end over r Vu at its start on the
+        /// stream line, in [0, 1]; what is taken sets in linearly along the span.
+        /// None: all of it is left.
+        std::function<T(T)> swirl;
+        /// In VANELESS mode, a model of a blade models plugin in place of `loss`
+        /// and `swirl` (yams::blade_models::vaneless(name).span): both, from the
+        /// stream line's flow through the span (loss_input), asked and held as
+        /// loss_model's coefficient (SolverCase::loss_held, swirl_held), with
+        /// loss_base and loss_mean_line
+        std::function<void(const yams_loss_input *, yams_vaneless_output *)> vaneless_model;
+        /// (in VANELESS mode only: on a blade row it is not asked)
+        bool has_vaneless_model() const { return mode == MeridionalBladeMode::VANELESS && bool(vaneless_model); }
+        bool has_loss() const { return bool(loss) || bool(loss_model) || has_vaneless_model(); }
         /// How the slip sets in along the row (slip_weight): the share of the
         /// trailing edge's slip angle at each point, from a blade models plugin
         /// (yams::blade_models::slip_distribution(name).weight). None, or without
@@ -278,6 +296,11 @@ namespace yams
         /// from 0, and stays where the model has no answer (not a number). Empty
         /// for a row without. Set by curvature_solver.
         std::vector<std::vector<T>> loss_held;
+        /// What each VANELESS row leaves of the angular momentum (BladeInfo::swirl,
+        /// vaneless_model), per stream line, held for the iteration as loss_held:
+        /// a model's moves from 1 by loss_relaxation. Empty for a row that leaves
+        /// it all. Set by curvature_solver.
+        std::vector<std::vector<T>> swirl_held;
         /// The share of a loss model's new coefficient taken at each iteration
         T loss_relaxation = 0.5;
         /// The iteration from which the loss models are asked, counted from 0:
@@ -289,7 +312,8 @@ namespace yams
         /// share of the leading edge's relative total pressure it takes; and it
         /// moves towards no more than the whole of that pressure
         T loss_step = 0.1;
-        /// The largest move of a model's loss coefficient as the last iteration
+        /// The largest move of a model's loss coefficient (or of the angular
+        /// momentum a span's model leaves) as the last iteration
         /// started (hold_losses), and the move under which the run may be said
         /// converged
         T loss_change = 0.;
