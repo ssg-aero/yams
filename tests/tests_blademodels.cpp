@@ -72,6 +72,16 @@ namespace
         return 0.05 + 0.1 * in->l;
     }
     double stub_loss_nan(const yams_loss_input *) { return std::nan(""); }
+    // One whose two first answers are beyond any pressure, keeping the edges'
+    // densities of the first flow it was asked of
+    int wild_calls = 0;
+    std::array<double, 2> wild_first_rho{};
+    double stub_loss_wild(const yams_loss_input *in)
+    {
+        if (wild_calls++ == 0)
+            wild_first_rho = {in->rho[0], in->rho[in->n - 1]};
+        return wild_calls <= 2 ? 1e6 : 0.1;
+    }
     int stub_loss_warning(const yams_loss_input *in, char *text, int size)
     {
         return std::snprintf(text, size_t(size), "%d points, clearance %.4f", in->n, in->tip_clearance);
@@ -104,10 +114,11 @@ namespace
             {"stub_loss_rotor", stub_loss, YAMS_LOSS_ROTOR, nullptr},
             {"stub_loss_impeller", stub_loss, YAMS_LOSS_CENTRIFUGAL, nullptr},
             {"stub_loss_nan", stub_loss_nan, 0, nullptr},
+            {"stub_loss_wild", stub_loss_wild, YAMS_LOSS_MEAN_LINE, nullptr},
             {"stub_loss_warns", stub_loss, YAMS_LOSS_MEAN_LINE, stub_loss_warning},
         };
         static const yams_blade_models table = {YAMS_BLADE_MODELS_ABI, "stubs", "1", slip, std::size(slip), late, 1, early, 1, deviation, 1,
-                                                nullptr, nullptr, nullptr, nullptr, loss, 6, nullptr};
+                                                nullptr, nullptr, nullptr, nullptr, loss, unsigned(std::size(loss)), nullptr};
         static const bool done = (yams::blade_models::register_models(table), true);
         (void)done;
     }
@@ -628,6 +639,60 @@ TEST_CASE("blademodels.loss")
         REQUIRE(res.warnings.size() == 1);
         CHECK(res.warnings[0].find("loss model 'stub_loss_nan'") != std::string::npos);
         CHECK(res.warnings[0].find("outside the model's domain") != std::string::npos);
+    }
+    // a model is not asked of the initial flow, nor of the first iteration's,
+    // made with the initial density; and an answer beyond any pressure moves
+    // the coefficient by a share of the total pressure at a time, no more: the
+    // run goes on, to what the model answers of the solved flow, as if that
+    // coefficient had been given
+    {
+        auto pb = impeller();
+        pb.options.compressible = true;
+        pb.rows[0].loss = Loss{.coefficient = [](double) { return 0.1; }};
+        const auto given = solve(pb);
+        pb.rows[0].loss = Loss{.model = "stub_loss_wild"};
+        wild_calls = 0;
+        const auto res = solve(pb);
+        CHECK(wild_calls > 3);
+        // (the impeller compresses: the first flow asked has its density)
+        CHECK(wild_first_rho[1] > 1.2 * wild_first_rho[0]);
+        CHECK(given.status != Status::Diverged);
+        CHECK(res.status == given.status);
+        REQUIRE(res.loss_coefficients.size() == 1);
+        for (double w : res.loss_coefficients[0])
+            CHECK(w == doctest::Approx(0.1).epsilon(1e-3));
+        const auto &g = *res.solver_case.gi->g, &g0 = *given.solver_case.gi->g;
+        const size_t i_te = res.rows[0].i_te;
+        for (size_t j = 0; j < g.nCols(); j++)
+        {
+            CHECK(g(i_te, j).Pt == doctest::Approx(g0(i_te, j).Pt).epsilon(1e-3));
+            CHECK(g(i_te, j).Vm == doctest::Approx(g0(i_te, j).Vm).epsilon(1e-2));
+        }
+        // the step and the start are the case's
+        CHECK(res.solver_case.loss_start == 2);
+        CHECK(res.solver_case.loss_step == doctest::Approx(0.1));
+        // the step itself, on the solved case: two answers beyond any pressure
+        // move the coefficient by a tenth of the leading edge's relative total
+        // pressure each
+        {
+            auto sc = res.solver_case;
+            const auto &le = g(res.rows[0].i_le, g.nCols() / 2);
+            const double wu = le.Vu - le.omg * le.y;
+            const double ptr = le.Ps * std::pow(1. + (le.Vm * le.Vm + wu * wu) / (2. * le.Cp * le.Ts), le.ga / (le.ga - 1.));
+            wild_calls = 0;
+            for (int it = 1; it <= 2; it++)
+            {
+                const double before = sc.loss_held[0][0];
+                yams::hold_losses(sc);
+                CHECK((sc.loss_held[0][0] - before) * (ptr - le.Ps) / ptr == doctest::Approx(0.1).epsilon(1e-9));
+                CHECK(double(sc.loss_change) == doctest::Approx(sc.loss_held[0][0] - before).epsilon(1e-12));
+            }
+            // and no further than the whole of it, however long the answer stays
+            for (int it = 0; it < 40; it++)
+                wild_calls = 0, yams::hold_losses(sc);
+            CHECK(sc.loss_held[0][0] * (ptr - le.Ps) / ptr == doctest::Approx(1.).epsilon(1e-6));
+            CHECK(double(sc.loss_change) < 1e-4);
+        }
     }
     // what make_case refuses
     {

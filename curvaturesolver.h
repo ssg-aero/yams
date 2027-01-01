@@ -552,8 +552,10 @@ namespace yams
     /// The loss coefficients of the blade rows, held for the iteration that
     /// starts (SolverCase::loss_held): the given ones (BladeInfo::loss), or a
     /// model's of the current flow (BladeInfo::loss_model), under-relaxed.
+    /// @param ask whether the models are asked: when not, their coefficients
+    /// stay where they are, and the run is not said converged
     template <typename T>
-    void hold_losses(SolverCase<T> &solver_case)
+    void hold_losses(SolverCase<T> &solver_case, bool ask = true)
     {
         const auto &g = *solver_case.gi->g;
         const size_t nj = g.nCols();
@@ -576,12 +578,29 @@ namespace yams
                     held[b][j] = bld.loss(g(bld.i2, j).l / g(bld.i2, nj - 1).l);
                 continue;
             }
+            if (!ask)
+            {
+                solver_case.loss_change = std::numeric_limits<T>::infinity();
+                continue;
+            }
             auto move = [&](size_t j, size_t to)
             {
                 const auto in = loss_input(solver_case, bld, int(j), arrays);
                 if (const double w = bld.loss_model(&in); w >= 0. && std::isfinite(w))
                 {
-                    const T step = solver_case.loss_relaxation * (T(w) - held[b][to]);
+                    // (no further than loss_step of the leading edge's relative
+                    // total pressure at a time: a model asked of the flow of the
+                    // first iterations, far from the solution's, may answer a
+                    // coefficient beyond any pressure, and half of it would
+                    // leave no flow to ask the model of again)
+                    const auto &le = g(bld.i1, j);
+                    const T ptr = le.Ps * std::pow(T(1) + f_sqW(le) / (2 * le.Cp * le.Ts), le.ga / (le.ga - 1));
+                    // (nor towards more than the whole of it: beyond, the
+                    // coefficient changes nothing, and would take as many
+                    // iterations to come back)
+                    const T whole = ptr > le.Ps ? ptr / (ptr - le.Ps) : std::numeric_limits<T>::infinity();
+                    const T most = solver_case.loss_step * whole;
+                    const T step = std::clamp(solver_case.loss_relaxation * (std::min(T(w), whole) - held[b][to]), -most, most);
                     held[b][to] += step;
                     solver_case.loss_change = std::max(solver_case.loss_change, std::abs(step));
                 }
@@ -1540,7 +1559,10 @@ namespace yams
                   for (size_t j = 0; j < nj; j++)
                       solver_case.slip_vm[b].push_back(g(bld.i2, j).Vm);
           // the rows' loss coefficients, held for the iteration
-          hold_losses(solver_case);
+          // (a model is asked of a flow the iterations have made: not of the
+          // initial one, nor of the first, made with the initial density;
+          // unless the run has no more iterations than that)
+          hold_losses(solver_case, count_geom >= solver_case.loss_start || !solver_case.relocate || max_geom <= solver_case.loss_start);
           try
           {
             // integrate radial eq equation and update gas properties

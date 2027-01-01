@@ -107,8 +107,10 @@ namespace yams::api
     /// the loss of total pressure relative to the row, taken at the leading edge's
     /// state, over the leading edge's relative total pressure less its static
     /// pressure; the entropy it makes sets in linearly along the row. A model's
-    /// is asked as each iteration starts, of the flow of the iteration before,
-    /// and moves by half towards it (SolverCase::loss_relaxation).
+    /// is asked as each iteration starts, from the third (SolverCase::loss_start),
+    /// of the flow of the iteration before, and moves by half towards it
+    /// (SolverCase::loss_relaxation), no further at a time than a tenth of the
+    /// leading edge's relative total pressure (SolverCase::loss_step).
     struct Loss
     {
         /// The coefficient against the relative span l in [0, 1], 0 or more: when
